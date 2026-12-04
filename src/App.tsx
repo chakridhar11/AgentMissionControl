@@ -32,7 +32,7 @@ const STORAGE_KEY = 'amc.projects.v1';
 const normalizeVersion = (v: string | null | undefined) =>
   v ? v.replace(/^v+/i, '').trim() : '';
 
-const CURRENT_VERSION = '0.1.10';
+const CURRENT_VERSION = '0.1.11';
 
 function uid() {
   return Math.random().toString(36).slice(2, 10);
@@ -311,7 +311,8 @@ const abortRef = useRef<AbortController | null>(null);
 
   async function loginGh() {
     try {
-      await Command.create('run-cmd', ['/C', 'start "" cmd /K "gh auth login --web -p https -h github.com"']).execute();
+      const psScript = '$gh = if (Get-Command gh -ErrorAction SilentlyContinue) { "gh" } elseif (Test-Path "C:\\Program Files\\GitHub CLI\\gh.exe") { "C:\\Program Files\\GitHub CLI\\gh.exe" } else { Write-Host "GitHub CLI not found. Please install GitHub CLI first." -ForegroundColor Red; pause; exit 1 }; & $gh auth login --web -p https -h github.com; Write-Host "`nDone! You can close this window now." -ForegroundColor Green';
+      await Command.create('run-cmd', ['/C', `powershell -NoProfile -Command "Start-Process powershell -ArgumentList '-NoExit','-Command','${psScript}'"`]).execute();
       onLog('GitHub login window opened');
     } catch (err) {
       onLog(`GitHub login failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -323,7 +324,7 @@ const abortRef = useRef<AbortController | null>(null);
 
   async function logoutGh() {
     try {
-      await Command.create('run-cmd', ['/C', 'gh auth logout --hostname github.com']).execute();
+      await Command.create('run-cmd', ['/C', 'gh auth logout --hostname github.com || "C:\\Program Files\\GitHub CLI\\gh.exe" auth logout --hostname github.com']).execute();
       onLog('Logged out of GitHub');
     } catch (err) {
       onLog(`GitHub logout failed: ${err instanceof Error ? err.message : String(err)}`);
