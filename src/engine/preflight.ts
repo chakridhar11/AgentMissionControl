@@ -18,21 +18,29 @@ export async function runPreflightChecks(): Promise<PreflightCheck> {
   };
 
   const checkGit = async (): Promise<boolean> => {
-    try {
-      const { stdout, code } = await Command.create('run-cmd', ['/C', 'git --version']).execute();
-      return code === 0 && /git version/.test(stdout || '');
-    } catch {
-      return false;
+    const candidates = ['git --version', 'C:\\Program Files\\Git\\cmd\\git.exe --version'];
+    for (const candidate of candidates) {
+      try {
+        const { stdout, code } = await Command.create('run-cmd', ['/C', candidate]).execute();
+        if (code === 0 && /git version/.test(stdout || '')) return true;
+      } catch {
+        /* try next candidate */
+      }
     }
+    return false;
   };
 
   const checkGh = async (): Promise<boolean> => {
-    try {
-      const { stdout, code } = await Command.create('run-cmd', ['/C', 'gh --version']).execute();
-      return code === 0 && /gh version/.test(stdout || '');
-    } catch {
-      return false;
+    const candidates = ['gh --version', 'C:\\Program Files\\GitHub CLI\\gh.exe --version'];
+    for (const candidate of candidates) {
+      try {
+        const { stdout, code } = await Command.create('run-cmd', ['/C', candidate]).execute();
+        if (code === 0 && /gh version/.test(stdout || '')) return true;
+      } catch {
+        /* try next candidate */
+      }
     }
+    return false;
   };
 
   const getGhLogin = async (): Promise<string | null> => {

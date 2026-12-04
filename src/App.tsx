@@ -31,7 +31,7 @@ const STORAGE_KEY = 'amc.projects.v1';
 const normalizeVersion = (v: string | null | undefined) =>
   v ? v.replace(/^v+/i, '').trim() : '';
 
-const CURRENT_VERSION = '0.1.7';
+const CURRENT_VERSION = '0.1.8';
 
 function uid() {
   return Math.random().toString(36).slice(2, 10);
@@ -286,21 +286,32 @@ const abortRef = useRef<AbortController | null>(null);
   };
 
   function install(tool: 'opencode' | 'git' | 'gh') {
+    const commands: Record<'opencode' | 'git' | 'gh', string> = {
+      gh: 'winget install --id GitHub.cli -e --silent --accept-package-agreements --accept-source-agreements',
+      git: 'winget install --id Git.Git -e --silent --accept-package-agreements --accept-source-agreements',
+      opencode: 'npm install -g opencode-ai',
+    };
     setIsInstalling(true);
-    const cmd = INSTALL_COMMANDS[tool];
-    if (cmd) {
-      import('child_process').then(({ exec }) => {
-        exec(cmd, (error: Error | null, _stdout: string, _stderr: string) => {
-          setIsInstalling(false);
-          if (error) {
-            onLog(`Install failed: ${error.message}`);
-          } else {
-            onLog(`Install output: ${_stdout}`);
-          }
-          void runPreflightChecks().then((result) => setPreflight(result));
+    void (async () => {
+      try {
+        const { exec } = await import('child_process');
+        await new Promise<void>((resolve) => {
+          exec(commands[tool], (error: Error | null, stdout: string, stderr: string) => {
+            if (error) {
+              onLog(`Install failed: ${error.message}`);
+            } else {
+              onLog(`Install output: ${stdout || stderr}`);
+            }
+            resolve();
+          });
         });
-      });
-    }
+      } catch (err) {
+        onLog(`Install failed: ${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        setIsInstalling(false);
+        void runPreflightChecks().then((result) => setPreflight(result));
+      }
+    })();
   }
 
   function loginGh() {
