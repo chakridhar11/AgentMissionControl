@@ -1,3 +1,4 @@
+import { Command } from '@tauri-apps/plugin-shell';
 import { useEffect, useMemo, useRef, useState, type JSX } from 'react';
 import { readTextFile } from '@tauri-apps/plugin-fs';
 import {
@@ -31,7 +32,7 @@ const STORAGE_KEY = 'amc.projects.v1';
 const normalizeVersion = (v: string | null | undefined) =>
   v ? v.replace(/^v+/i, '').trim() : '';
 
-const CURRENT_VERSION = '0.1.8';
+const CURRENT_VERSION = '0.1.9';
 
 function uid() {
   return Math.random().toString(36).slice(2, 10);
@@ -285,59 +286,51 @@ const abortRef = useRef<AbortController | null>(null);
     setDraft((d) => ({ ...d, [key]: value }));
   };
 
-  function install(tool: 'opencode' | 'git' | 'gh') {
+  async function install(tool: 'opencode' | 'git' | 'gh') {
     const commands: Record<'opencode' | 'git' | 'gh', string> = {
       gh: 'winget install --id GitHub.cli -e --silent --accept-package-agreements --accept-source-agreements',
       git: 'winget install --id Git.Git -e --silent --accept-package-agreements --accept-source-agreements',
       opencode: 'npm install -g opencode-ai',
     };
     setIsInstalling(true);
-    void (async () => {
-      try {
-        const { exec } = await import('child_process');
-        await new Promise<void>((resolve) => {
-          exec(commands[tool], (error: Error | null, stdout: string, stderr: string) => {
-            if (error) {
-              onLog(`Install failed: ${error.message}`);
-            } else {
-              onLog(`Install output: ${stdout || stderr}`);
-            }
-            resolve();
-          });
-        });
-      } catch (err) {
-        onLog(`Install failed: ${err instanceof Error ? err.message : String(err)}`);
-      } finally {
-        setIsInstalling(false);
-        void runPreflightChecks().then((result) => setPreflight(result));
+    try {
+      const res = await Command.create('run-cmd', ['/C', commands[tool]]).execute();
+      if (res.code !== 0) {
+        onLog(`Install failed: ${res.stderr || res.stdout || 'Exit code ' + res.code}`);
+      } else {
+        onLog(`Installed ${tool} successfully`);
       }
-    })();
+    } catch (err) {
+      onLog(`Install failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setIsInstalling(false);
+      const result = await runPreflightChecks();
+      setPreflight(result);
+    }
   }
 
-  function loginGh() {
-    import('child_process').then(({ exec }) => {
-      exec('start cmd /K gh auth login --web -p https -h github.com', (error: Error | null, _stdout: string, _stderr: string) => {
-        if (error) {
-          onLog(`GitHub login failed: ${error.message}`);
-        } else {
-          onLog('GitHub login initiated');
-        }
-        void runPreflightChecks().then((result) => setPreflight(result));
-      });
-    });
+  async function loginGh() {
+    try {
+      await Command.create('run-cmd', ['/C', 'start "" cmd /K "gh auth login --web -p https -h github.com"']).execute();
+      onLog('GitHub login window opened');
+    } catch (err) {
+      onLog(`GitHub login failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      const result = await runPreflightChecks();
+      setPreflight(result);
+    }
   }
 
-  function logoutGh() {
-    import('child_process').then(({ exec }) => {
-      exec('gh auth logout --hostname github.com', (error: Error | null, _stdout: string, _stderr: string) => {
-        if (error) {
-          onLog(`GitHub logout failed: ${error.message}`);
-        } else {
-          onLog('Logged out of GitHub');
-        }
-        void runPreflightChecks().then((result) => setPreflight(result));
-      });
-    });
+  async function logoutGh() {
+    try {
+      await Command.create('run-cmd', ['/C', 'gh auth logout --hostname github.com']).execute();
+      onLog('Logged out of GitHub');
+    } catch (err) {
+      onLog(`GitHub logout failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      const result = await runPreflightChecks();
+      setPreflight(result);
+    }
   }
 
   async function openFolder() {
@@ -561,22 +554,17 @@ const abortRef = useRef<AbortController | null>(null);
     setUpdateStatus('Downloading update...');
     setUpdating(true);
     try {
-      const exeUrl = releaseInfo.exeUrl ?? releaseInfo.htmlUrl;
-      const { exec } = await import('child_process');
-      const cmd = `powershell -Command "[System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri '${exeUrl}' -OutFile '$env:TEMP\\AgentMissionControl-Setup.exe'; Start-Process '$env:TEMP\\AgentMissionControl-Setup.exe'`;
-      exec(cmd, (error: Error | null, _stdout: string, _stderr: string) => {
-        if (error) {
-          onLog(`Failed to download update: ${error.message}`);
-          setUpdateStatus('Failed to download update');
-          import('@tauri-apps/plugin-opener').then(({ openUrl }) => openUrl(releaseInfo.htmlUrl));
-        } else {
-          onLog('Update downloaded and launched');
-          setUpdateStatus('Update downloaded and launched');
-        }
-        setUpdating(false);
-      });
-    } catch {
+      const exeUrl = releaseInfo.exeUrl || `https://github.com{normalizeVersion(latestVersion)}/AgentMissionControl_${normalizeVersion(latestVersion)}_x64-setup.exe`;
+      const res = await Command.create('run-cmd', ['/C', `curl.exe -fSL -o "%TEMP%\\AgentMissionControl-Setup.exe" "${exeUrl}" && start "" "%TEMP%\\AgentMissionControl-Setup.exe"`]).execute();
+      if (res.code !== 0) {
+        throw new Error(res.stderr || `Exit code ${res.code}`);
+      }
+      onLog('Update downloaded and installer launched');
+      setUpdateStatus('Installer launched!');
+    } catch (err) {
+      onLog(`Failed to download update: ${err instanceof Error ? err.message : String(err)}`);
       setUpdateStatus('Failed to download update');
+    } finally {
       setUpdating(false);
     }
   };
