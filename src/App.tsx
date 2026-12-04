@@ -15,6 +15,10 @@ import {
   AlertTriangle,
   Circle,
   RefreshCw,
+  Settings,
+  X,
+  LogOut,
+  Download,
 } from 'lucide-react';
 import { open } from '@tauri-apps/plugin-dialog';
 import './App.css';
@@ -26,7 +30,7 @@ const STORAGE_KEY = 'amc.projects.v1';
 const normalizeVersion = (v: string | null | undefined) =>
   v ? v.replace(/^v+/i, '').trim() : '';
 
-const CURRENT_VERSION = '0.1.4';
+const CURRENT_VERSION = '0.1.6';
 
 function uid() {
   return Math.random().toString(36).slice(2, 10);
@@ -164,6 +168,8 @@ export default function App() {
 const [checkingUpdate, setCheckingUpdate] = useState(false);
 const [updating, setUpdating] = useState(false);
 const [updateStatus, setUpdateStatus] = useState('');
+const [releaseInfo, setReleaseInfo] = useState<{ tag: string; exeUrl: string | null; htmlUrl: string } | null>(null);
+const [settingsOpen, setSettingsOpen] = useState(false);
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const [artifacts, setArtifacts] = useState<Record<string, string>>({});
@@ -238,7 +244,7 @@ const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     setCheckingUpdate(true);
-    fetch('https://api.github.com/repos//AgentMissionControl/releases/latest', {
+    fetch('https://api.github.com/repos/chakridhar11/AgentMissionControl/releases/latest', {
       headers: {
         'User-Agent': 'AgentMissionControl',
         'Accept': 'application/vnd.github+json',
@@ -246,7 +252,16 @@ const abortRef = useRef<AbortController | null>(null);
     })
       .then((res) => res.json())
       .then((data) => {
-        setLatestVersion((data.tag_name || data.name || '').replace(/^v+/i, ''));
+        const tag = (data.tag_name || data.name || '').replace(/^v+/i, '');
+        setLatestVersion(tag);
+        const exeAsset = Array.isArray(data.assets)
+          ? data.assets.find((a: any) => typeof a?.name === 'string' && a.name.endsWith('.exe'))
+          : null;
+        setReleaseInfo({
+          tag,
+          exeUrl: exeAsset?.browser_download_url ?? null,
+          htmlUrl: data.html_url || 'https://github.com/chakridhar11/AgentMissionControl/releases/latest',
+        });
         setCheckingUpdate(false);
       })
       .catch(() => {
@@ -278,6 +293,7 @@ const abortRef = useRef<AbortController | null>(null);
           } else {
             onLog(`Install output: ${_stdout}`);
           }
+          void runPreflightChecks().then((result) => setPreflight(result));
         });
       });
     }
@@ -291,6 +307,20 @@ const abortRef = useRef<AbortController | null>(null);
         } else {
           onLog('GitHub login initiated');
         }
+        void runPreflightChecks().then((result) => setPreflight(result));
+      });
+    });
+  }
+
+  function logoutGh() {
+    import('child_process').then(({ exec }) => {
+      exec('gh auth logout --hostname github.com', (error: Error | null, _stdout: string, _stderr: string) => {
+        if (error) {
+          onLog(`GitHub logout failed: ${error.message}`);
+        } else {
+          onLog('Logged out of GitHub');
+        }
+        void runPreflightChecks().then((result) => setPreflight(result));
       });
     });
   }
@@ -511,75 +541,51 @@ const abortRef = useRef<AbortController | null>(null);
     void startPipeline(false, request);
   };
 
+  const openRelease = async () => {
+    if (!releaseInfo) return;
+    setUpdating(true);
+    setUpdateStatus('');
+    try {
+      const { openUrl } = await import('@tauri-apps/plugin-opener');
+      await openUrl(releaseInfo.exeUrl ?? releaseInfo.htmlUrl);
+      setUpdateStatus(releaseInfo.exeUrl ? 'Opening installer...' : 'Opening release page...');
+    } catch {
+      setUpdateStatus('Failed to open release');
+    } finally {
+      setUpdating(false);
+    }
+  };
+
   const renderUpdateWidget = () => {
     const normalizedLatest = normalizeVersion(latestVersion);
     const normalizedCurrent = normalizeVersion(CURRENT_VERSION);
+    const hasUpdate = Boolean(normalizedLatest) && normalizedLatest !== normalizedCurrent;
 
-    if (!checkingUpdate && normalizedLatest && normalizedLatest !== normalizedCurrent) {
-      return (
-        <div className="update-widget">
-          <button
-            className="update-btn"
-            onClick={() => {
-              setUpdateStatus('Downloading update...');
-              setUpdating(true);
-              fetch('https://api.github.com/repos//AgentMissionControl/releases/latest', {
-                headers: {
-                  'User-Agent': 'AgentMissionControl',
-                  'Accept': 'application/vnd.github+json',
-                },
-              })
-                .then((res) => res.json())
-                .then((data) => {
-                  const exeAsset = data.assets.find((a: any) => a.name.endsWith('.exe'));
-                  if (exeAsset) {
-                    import('child_process').then(({ exec }) => {
-                      exec(
-                        `powershell -Command "Invoke-WebRequest -Uri '${exeAsset.browser_download_url}' -OutFile '%USERPROFILE%\\Downloads\\AgentMissionControl-Update.exe'; Start-Process '%USERPROFILE%\\Downloads\\AgentMissionControl-Update.exe'"`,
-                        (error: Error | null, _stdout: string, _stderr: string) => {
-                          if (error) {
-                            setUpdateStatus(`Error: ${error.message}`);
-                          } else {
-                            setUpdateStatus('Update downloaded and launched');
-                          }
-                          setUpdating(false);
-                        },
-                      );
-                    });
-                  } else {
-                    import('@tauri-apps/plugin-opener').then(({ openUrl }) => {
-                      openUrl(data.html_url);
-                    });
-                    setUpdating(false);
-                  }
-                })
-                .catch(() => {
-                  setUpdateStatus('Error checking for updates');
-                  setUpdating(false);
-                });
-            }}
-          >
-            <Loader2 size={12} className="spin" /> Update Available (v{latestVersion})
-          </button>
-          {updateStatus && <span className="muted">{updateStatus}</span>}
-        </div>
-      );
-    }
-    if (normalizedLatest && normalizedLatest === normalizedCurrent) {
-      return (
-        <div className="update-widget">
-          <span className="muted">Up to date: v{CURRENT_VERSION}</span>
-        </div>
-      );
-    }
-    if (updating) {
-      return (
-        <div className="update-widget">
-          <span>Updating...</span>
-        </div>
-      );
-    }
-    return null;
+    return (
+      <div className="update-widget">
+        <button
+          className={`update-btn ${hasUpdate ? '' : 'update-btn-uptodate'}`}
+          onClick={() => void openRelease()}
+          disabled={checkingUpdate || updating}
+          title={hasUpdate ? `Update available: v${latestVersion}` : 'You are on the latest version'}
+        >
+          {checkingUpdate ? (
+            <>
+              <Loader2 size={12} className="spin" /> Checking for updates...
+            </>
+          ) : hasUpdate ? (
+            <>
+              <Download size={12} /> Update Available (v{latestVersion})
+            </>
+          ) : (
+            <>
+              <CheckCircle2 size={12} /> Up to date: v{CURRENT_VERSION}
+            </>
+          )}
+        </button>
+        {updateStatus && <span className="muted">{updateStatus}</span>}
+      </div>
+    );
   };
 
   const abortPipeline = () => {
@@ -598,9 +604,17 @@ const abortRef = useRef<AbortController | null>(null);
               <div className="brand-sub">Autonomous AI Dashboard</div>
             </div>
           </div>
-          <button className="btn btn-primary btn-sm" onClick={addProject}>
-            <Plus size={14} /> New Project
-          </button>
+          <div className="sidebar-actions">
+            <button className="btn btn-primary btn-sm" onClick={addProject}>
+              <Plus size={14} /> New Project
+            </button>
+            <button className="btn btn-ghost btn-sm" onClick={() => void openFolder()}>
+              <FolderOpen size={14} /> Open Project Folder
+            </button>
+            <button className="btn btn-ghost btn-sm" onClick={() => cloneRepo()}>
+              <GitBranch size={14} /> Clone Git Repo
+            </button>
+          </div>
         </div>
         <div className="project-list">
           {projects.map((p) => (
@@ -617,7 +631,13 @@ const abortRef = useRef<AbortController | null>(null);
             </button>
           ))}
         </div>
-        {renderUpdateWidget()}
+        <div className="sidebar-bottom">
+          <button className="settings-btn" onClick={() => setSettingsOpen(true)}>
+            <Settings size={14} /> Settings &amp; GitHub
+            {preflight?.ghLogin ? <span className="settings-user">@{preflight.ghLogin}</span> : null}
+          </button>
+          {renderUpdateWidget()}
+        </div>
         <div className="sidebar-footer">
           <FolderOpen size={14} />
           <span>Windows 11 • Tauri</span>
@@ -759,11 +779,6 @@ const abortRef = useRef<AbortController | null>(null);
                     <textarea rows={4} value={updateRequest} onChange={(e) => setUpdateRequest(e.target.value)}
                       placeholder="Describe a feature or change to add. Runs planning, implementation, testing, quality, and deployment only." />
                   </label>
-                  {preflight?.opencode === false && <div className="install-row"><button className="btn btn-small btn-opencode" onClick={() => install('opencode')}>Install opencode-ai</button> <span>{INSTALL_COMMANDS.opencode}</span></div>}
-                  {preflight?.git === false && <div className="install-row"><button className="btn btn-small btn-git" onClick={() => install('git')}>Install Git</button> <span>{INSTALL_COMMANDS.git}</span></div>}
-                  {preflight?.gh === false && <div className="install-row"><button className="btn btn-small btn-gh" onClick={() => install('gh')}>Install GitHub CLI</button> <span>{INSTALL_COMMANDS.gh}</span></div>}
-                  {preflight?.ghLogin === null && <button className="btn btn-link gh-login-btn" onClick={() => loginGh()}>Login to GitHub</button>}
-                  {preflight?.ghLogin && <span className="muted">GitHub user: {preflight.ghLogin}</span>}
                 </div>
                 <div className="actions">
                   <button className="btn btn-primary" onClick={() => void startPipeline()} disabled={running || !draft.workspacePath.trim()}>
@@ -778,12 +793,6 @@ const abortRef = useRef<AbortController | null>(null);
                   </button>
                   <button className="btn btn-danger" onClick={abortPipeline} disabled={!running}>
                     <Square size={15} /> Abort
-                  </button>
-                  <button className="btn btn-small btn-open-folder" onClick={() => openFolder()}>
-                    <FolderOpen size={13} /> Open Project Folder
-                  </button>
-                  <button className="btn btn-small btn-clone-repo" onClick={() => cloneRepo()}>
-                    <GitBranch size={13} /> Clone Git Repo
                   </button>
                 </div>
               </div>
@@ -861,6 +870,93 @@ const abortRef = useRef<AbortController | null>(null);
           )}
         </section>
       </main>
+
+      {settingsOpen && (
+        <div className="modal-overlay" onClick={() => setSettingsOpen(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div>
+                <div className="modal-title">Settings &amp; GitHub</div>
+                <div className="modal-sub">Prerequisites, GitHub authentication, and 1-click installers</div>
+              </div>
+              <button className="modal-close" onClick={() => setSettingsOpen(false)} aria-label="Close">
+                <X size={18} />
+              </button>
+            </div>
+            <div className="modal-body">
+              <div className="settings-section">
+                <div className="settings-label">GitHub Account</div>
+                <div className="gh-account-row">
+                  <div className="gh-account">
+                    <GitBranch size={16} />
+                    <span>{preflight?.ghLogin ? `@${preflight.ghLogin}` : 'Not logged in'}</span>
+                  </div>
+                  {preflight?.ghLogin ? (
+                    <button className="btn btn-small btn-danger" onClick={logoutGh}>
+                      <LogOut size={13} /> Logout GitHub
+                    </button>
+                  ) : (
+                    <button
+                      className="btn btn-small btn-primary"
+                      onClick={loginGh}
+                      disabled={preflight?.gh === false}
+                    >
+                      <GitBranch size={13} /> Login to GitHub
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="settings-section">
+                <div className="settings-label">Prerequisites &amp; 1-Click Installers</div>
+                <div className="dependency-list">
+                  <div className="dependency-row">
+                    <div className="dependency-info">
+                      <span className={`dep-dot ${preflight?.opencode ? 'ok' : 'missing'}`} />
+                      <span className="dependency-name">opencode-ai</span>
+                      <span className="muted">{preflight?.opencode ? 'Installed' : 'Missing'}</span>
+                    </div>
+                    {preflight?.opencode === false && (
+                      <button className="btn btn-small btn-opencode" onClick={() => install('opencode')}>
+                        <Download size={13} /> Install
+                      </button>
+                    )}
+                  </div>
+                  <div className="dependency-row">
+                    <div className="dependency-info">
+                      <span className={`dep-dot ${preflight?.git ? 'ok' : 'missing'}`} />
+                      <span className="dependency-name">Git</span>
+                      <span className="muted">{preflight?.git ? 'Installed' : 'Missing'}</span>
+                    </div>
+                    {preflight?.git === false && (
+                      <button className="btn btn-small btn-git" onClick={() => install('git')}>
+                        <Download size={13} /> Install
+                      </button>
+                    )}
+                  </div>
+                  <div className="dependency-row">
+                    <div className="dependency-info">
+                      <span className={`dep-dot ${preflight?.gh ? 'ok' : 'missing'}`} />
+                      <span className="dependency-name">GitHub CLI</span>
+                      <span className="muted">{preflight?.gh ? 'Installed' : 'Missing'}</span>
+                    </div>
+                    {preflight?.gh === false && (
+                      <button className="btn btn-small btn-gh" onClick={() => install('gh')}>
+                        <Download size={13} /> Install
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="dependency-hints">
+                  <span>{INSTALL_COMMANDS.opencode}</span>
+                  <span>{INSTALL_COMMANDS.git}</span>
+                  <span>{INSTALL_COMMANDS.gh}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
