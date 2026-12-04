@@ -49,7 +49,7 @@ When you launch the app for the first time, the top **Environment Setup** bar ch
 ## 🛠️ Building from Source
 
 ```powershell
-git clone https://github.com//AgentMissionControl.git
+git clone https://github.com/chakridhar11/AgentMissionControl.git
 cd AgentMissionControl
 npm install
 npm run tauri build -- --bundles nsis
