@@ -54,3 +54,9 @@ cd AgentMissionControl
 npm install
 npm run tauri build -- --bundles nsis
 ```
+
+---
+
+## Code Signing Policy
+
+Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
