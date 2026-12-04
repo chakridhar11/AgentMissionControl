@@ -19,6 +19,7 @@ import {
   X,
   LogOut,
   Download,
+  Trash2,
 } from 'lucide-react';
 import { open } from '@tauri-apps/plugin-dialog';
 import './App.css';
@@ -30,7 +31,7 @@ const STORAGE_KEY = 'amc.projects.v1';
 const normalizeVersion = (v: string | null | undefined) =>
   v ? v.replace(/^v+/i, '').trim() : '';
 
-const CURRENT_VERSION = '0.1.6';
+const CURRENT_VERSION = '0.1.7';
 
 function uid() {
   return Math.random().toString(36).slice(2, 10);
@@ -176,6 +177,7 @@ const [settingsOpen, setSettingsOpen] = useState(false);
 const [artifactLoading, setArtifactLoading] = useState(false);
 const [preflight, setPreflight] = useState<PreflightCheck | null>(null);
 const [isModelsLoading, setIsModelsLoading] = useState(false);
+const [isInstalling, setIsInstalling] = useState(false);
 const [modelOptions, setModelOptions] = useState<{value: string; label: string}[]>([]);
 const [apiKey, setApiKey] = useState<string | undefined>(undefined);
 const abortRef = useRef<AbortController | null>(null);
@@ -284,10 +286,12 @@ const abortRef = useRef<AbortController | null>(null);
   };
 
   function install(tool: 'opencode' | 'git' | 'gh') {
+    setIsInstalling(true);
     const cmd = INSTALL_COMMANDS[tool];
     if (cmd) {
       import('child_process').then(({ exec }) => {
         exec(cmd, (error: Error | null, _stdout: string, _stderr: string) => {
+          setIsInstalling(false);
           if (error) {
             onLog(`Install failed: ${error.message}`);
           } else {
@@ -543,15 +547,25 @@ const abortRef = useRef<AbortController | null>(null);
 
   const openRelease = async () => {
     if (!releaseInfo) return;
+    setUpdateStatus('Downloading update...');
     setUpdating(true);
-    setUpdateStatus('');
     try {
-      const { openUrl } = await import('@tauri-apps/plugin-opener');
-      await openUrl(releaseInfo.exeUrl ?? releaseInfo.htmlUrl);
-      setUpdateStatus(releaseInfo.exeUrl ? 'Opening installer...' : 'Opening release page...');
+      const exeUrl = releaseInfo.exeUrl ?? releaseInfo.htmlUrl;
+      const { exec } = await import('child_process');
+      const cmd = `powershell -Command "[System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri '${exeUrl}' -OutFile '$env:TEMP\\AgentMissionControl-Setup.exe'; Start-Process '$env:TEMP\\AgentMissionControl-Setup.exe'``;
+      exec(cmd, (error: Error | null, _stdout: string, _stderr: string) => {
+        if (error) {
+          onLog(`Failed to download update: ${error.message}`);
+          setUpdateStatus('Failed to download update');
+          import('@tauri-apps/plugin-opener').then(({ openUrl }) => openUrl(releaseInfo.htmlUrl));
+        } else {
+          onLog('Update downloaded and launched');
+          setUpdateStatus('Update downloaded and launched');
+        }
+        setUpdating(false);
+      });
     } catch {
-      setUpdateStatus('Failed to open release');
-    } finally {
+      setUpdateStatus('Failed to download update');
       setUpdating(false);
     }
   };
@@ -627,6 +641,18 @@ const abortRef = useRef<AbortController | null>(null);
               <div className="project-meta">
                 <span className="pill">{p.stack}</span>
                 <span className="muted path-ellipsis">{p.workspacePath}</span>
+                <button
+                  className="btn btn-danger"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (window.confirm('Delete this project?')) {
+                      setProjects((prev) => prev.filter((pr) => pr.id !== p.id));
+                    }
+                  }}
+                  title="Delete project"
+                >
+                  <Trash2 size={12} />
+                </button>
               </div>
             </button>
           ))}
@@ -917,8 +943,12 @@ const abortRef = useRef<AbortController | null>(null);
                       <span className="muted">{preflight?.opencode ? 'Installed' : 'Missing'}</span>
                     </div>
                     {preflight?.opencode === false && (
-                      <button className="btn btn-small btn-opencode" onClick={() => install('opencode')}>
-                        <Download size={13} /> Install
+                      <button className="btn btn-small btn-opencode" onClick={() => install('opencode')} disabled={isInstalling}>
+                        {isInstalling ? (
+                          <Loader2 size={13} className="spin" /> Installing
+                        ) : (
+                          <Download size={13} /> Install
+                        )}
                       </button>
                     )}
                   </div>
@@ -929,8 +959,12 @@ const abortRef = useRef<AbortController | null>(null);
                       <span className="muted">{preflight?.git ? 'Installed' : 'Missing'}</span>
                     </div>
                     {preflight?.git === false && (
-                      <button className="btn btn-small btn-git" onClick={() => install('git')}>
-                        <Download size={13} /> Install
+                      <button className="btn btn-small btn-git" onClick={() => install('git')} disabled={isInstalling}>
+                        {isInstalling ? (
+                          <Loader2 size={13} className="spin" /> Installing
+                        ) : (
+                          <Download size={13} /> Install
+                        )}
                       </button>
                     )}
                   </div>
@@ -941,8 +975,12 @@ const abortRef = useRef<AbortController | null>(null);
                       <span className="muted">{preflight?.gh ? 'Installed' : 'Missing'}</span>
                     </div>
                     {preflight?.gh === false && (
-                      <button className="btn btn-small btn-gh" onClick={() => install('gh')}>
-                        <Download size={13} /> Install
+                      <button className="btn btn-small btn-gh" onClick={() => install('gh')} disabled={isInstalling}>
+                        {isInstalling ? (
+                          <Loader2 size={13} className="spin" /> Installing
+                        ) : (
+                          <Download size={13} /> Install
+                        )}
                       </button>
                     )}
                   </div>

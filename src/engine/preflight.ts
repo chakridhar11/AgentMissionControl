@@ -88,6 +88,6 @@ export async function fetchAvailableModels(): Promise<{value: string; label: str
 
 export const INSTALL_COMMANDS = {
   opencode: 'npm install -g opencode-ai',
-  git: 'winget install Git.Git',
-  gh: 'winget install GitHub.cli',
+  git: 'winget install --id Git.Git -e --accept-package-agreements --accept-source-agreements',
+  gh: 'winget install --id GitHub.cli -e --accept-package-agreements --accept-source-agreements',
 };
