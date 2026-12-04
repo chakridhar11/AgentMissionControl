@@ -23,7 +23,10 @@ import type { PhaseId, PhaseState, ProjectConfig } from './types';
 import { runPreflightChecks, INSTALL_COMMANDS, type PreflightCheck } from './engine/preflight';
 
 const STORAGE_KEY = 'amc.projects.v1';
-const CURRENT_VERSION = '0.1.0';
+const normalizeVersion = (v: string | null | undefined) =>
+  v ? v.replace(/^v+/i, '').trim() : '';
+
+const CURRENT_VERSION = '0.1.1';
 
 function uid() {
   return Math.random().toString(36).slice(2, 10);
@@ -155,6 +158,7 @@ export default function App() {
   const [running, setRunning] = useState(false);
   const [latestVersion, setLatestVersion] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updating, setUpdating] = useState(false);
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const [artifacts, setArtifacts] = useState<Record<string, string>>({});
@@ -503,14 +507,49 @@ const abortRef = useRef<AbortController | null>(null);
   };
 
   const renderUpdateWidget = () => {
-    if (!checkingUpdate && latestVersion && latestVersion !== CURRENT_VERSION) {
+    const normalizedLatest = normalizeVersion(latestVersion);
+    const normalizedCurrent = normalizeVersion(CURRENT_VERSION);
+
+    if (!checkingUpdate && normalizedLatest && normalizedLatest !== normalizedCurrent) {
       return (
         <div className="update-widget">
           <button
             className="update-btn"
             onClick={() => {
-              const url = `https://github.com/AgentMissionControl/AgentMissionControl/releases/download/${latestVersion}/AgentMissionControl-${latestVersion}-x86_64.exe`;
-              window.open(url, '_blank');
+              setUpdating(true);
+              fetch('https://api.github.com/repos/Ramcharan-77/AgentMissionControl/releases/latest', {
+                headers: {
+                  'User-Agent': 'AgentMissionControl',
+                  'Accept': 'application/vnd.github+json',
+                },
+              })
+                .then((res) => res.json())
+                .then((data) => {
+                  const exeAsset = data.assets.find((a: any) => a.name.endsWith('.exe'));
+                  if (exeAsset) {
+                    import('child_process').then(({ exec }) => {
+                      exec(
+                        `cmd /C curl -fSL -o " %USERPROFILE%\\Downloads\\AgentMissionControl-Update.exe" ${exeAsset.browser_download_url}`,
+                        (error: Error | null, _stdout: string, _stderr: string) => {
+                          if (error) {
+                            onLog(`Update download failed: ${error.message}`);
+                          } else {
+                            exec(`start %USERPROFILE%\\Downloads\\AgentMissionControl-Update.exe`);
+                          }
+                          setUpdating(false);
+                        },
+                      );
+                    });
+                  } else {
+                    import('@tauri-apps/plugin-opener').then(({ openUrl }) => {
+                      openUrl(data.html_url);
+                    });
+                    setUpdating(false);
+                  }
+                })
+                .catch(() => {
+                  setUpdating(false);
+                });
             }}
           >
             <Loader2 size={12} className="spin" /> Update Available (v{latestVersion})
@@ -518,10 +557,17 @@ const abortRef = useRef<AbortController | null>(null);
         </div>
       );
     }
-    if (latestVersion && latestVersion === CURRENT_VERSION) {
+    if (normalizedLatest && normalizedLatest === normalizedCurrent) {
       return (
         <div className="update-widget">
           <span className="muted">Up to date: v{CURRENT_VERSION}</span>
+        </div>
+      );
+    }
+    if (updating) {
+      return (
+        <div className="update-widget">
+          <span>Updating...</span>
         </div>
       );
     }
