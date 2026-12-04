@@ -1,3 +1,5 @@
+import { openUrl } from '@tauri-apps/plugin-opener';
+import { checkLatestRelease, openUpdateDownload } from './engine/updater';
 import { Command } from '@tauri-apps/plugin-shell';
 import { useEffect, useMemo, useRef, useState, type JSX } from 'react';
 import { readTextFile } from '@tauri-apps/plugin-fs';
@@ -32,7 +34,7 @@ const STORAGE_KEY = 'amc.projects.v1';
 const normalizeVersion = (v: string | null | undefined) =>
   v ? v.replace(/^v+/i, '').trim() : '';
 
-const CURRENT_VERSION = '0.1.11';
+const CURRENT_VERSION = '0.1.12';
 
 function uid() {
   return Math.random().toString(36).slice(2, 10);
@@ -168,7 +170,6 @@ export default function App() {
   const [running, setRunning] = useState(false);
   const [latestVersion, setLatestVersion] = useState<string | null>(null);
 const [checkingUpdate, setCheckingUpdate] = useState(false);
-const [updating, setUpdating] = useState(false);
 const [updateStatus, setUpdateStatus] = useState('');
 const [releaseInfo, setReleaseInfo] = useState<{ tag: string; exeUrl: string | null; htmlUrl: string } | null>(null);
 const [settingsOpen, setSettingsOpen] = useState(false);
@@ -179,6 +180,7 @@ const [artifactLoading, setArtifactLoading] = useState(false);
 const [preflight, setPreflight] = useState<PreflightCheck | null>(null);
 const [isModelsLoading, setIsModelsLoading] = useState(false);
 const [isInstalling, setIsInstalling] = useState(false);
+  const [ghDeviceCode, setGhDeviceCode] = useState<string | null>(null);
 const [modelOptions, setModelOptions] = useState<{value: string; label: string}[]>([]);
 const [apiKey, setApiKey] = useState<string | undefined>(undefined);
 const abortRef = useRef<AbortController | null>(null);
@@ -247,29 +249,15 @@ const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     setCheckingUpdate(true);
-    fetch('https://api.github.com/repos/chakridhar11/AgentMissionControl/releases/latest', {
-      headers: {
-        'User-Agent': 'AgentMissionControl',
-        'Accept': 'application/vnd.github+json',
-      },
-    })
-      .then((res) => res.json())
-      .then((data) => {
-        const tag = (data.tag_name || data.name || '').replace(/^v+/i, '');
-        setLatestVersion(tag);
-        const exeAsset = Array.isArray(data.assets)
-          ? data.assets.find((a: any) => typeof a?.name === 'string' && a.name.endsWith('.exe'))
-          : null;
-        setReleaseInfo({
-          tag,
-          exeUrl: exeAsset?.browser_download_url ?? null,
-          htmlUrl: data.html_url || 'https://github.com/chakridhar11/AgentMissionControl/releases/latest',
-        });
-        setCheckingUpdate(false);
+    checkLatestRelease()
+      .then((info) => {
+        if (info) {
+          setLatestVersion(info.tag);
+          setReleaseInfo(info);
+        }
       })
-      .catch(() => {
-        setCheckingUpdate(false);
-      });
+      .catch(() => {})
+      .finally(() => setCheckingUpdate(false));
   }, []);
 
   useEffect(() => {
@@ -310,15 +298,36 @@ const abortRef = useRef<AbortController | null>(null);
   }
 
   async function loginGh() {
+    onLog('Requesting GitHub login code...');
+    setGhDeviceCode(null);
     try {
-      const psScript = '$gh = if (Get-Command gh -ErrorAction SilentlyContinue) { "gh" } elseif (Test-Path "C:\\Program Files\\GitHub CLI\\gh.exe") { "C:\\Program Files\\GitHub CLI\\gh.exe" } else { Write-Host "GitHub CLI not found. Please install GitHub CLI first." -ForegroundColor Red; pause; exit 1 }; & $gh auth login --web -p https -h github.com; Write-Host "`nDone! You can close this window now." -ForegroundColor Green';
-      await Command.create('run-cmd', ['/C', `powershell -NoProfile -Command "Start-Process powershell -ArgumentList '-NoExit','-Command','${psScript}'"`]).execute();
-      onLog('GitHub login window opened');
+      const cmd = Command.create('run-cmd', [
+        '/C',
+        'set "PATH=%PATH%;C:\\Program Files\\GitHub CLI" && echo. | gh auth login --web -p https -h github.com --skip-ssh-key'
+      ]);
+      let opened = false;
+      const handleChunk = async (chunk: string) => {
+        const match = chunk.match(/([A-Z0-9]{4}-[A-Z0-9]{4})/);
+        if (match && !opened) {
+          opened = true;
+          const deviceCode = match[1];
+          setGhDeviceCode(deviceCode);
+          try { await navigator.clipboard.writeText(deviceCode); } catch {}
+          onLog(`GitHub one-time code: ${deviceCode} (copied to clipboard)`);
+          await openUrl('https://github.com' + '/login/device');
+        }
+      };
+      cmd.stdout.on('data', (line) => { void handleChunk(line); });
+      cmd.stderr.on('data', (line) => { void handleChunk(line); });
+      cmd.on('close', async () => {
+        setGhDeviceCode(null);
+        onLog('GitHub login finished');
+        setPreflight(await runPreflightChecks());
+      });
+      await cmd.spawn();
     } catch (err) {
-      onLog(`GitHub login failed: ${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      const result = await runPreflightChecks();
-      setPreflight(result);
+      setGhDeviceCode(null);
+      onLog(`Login error: ${String(err)}`);
     }
   }
 
@@ -542,22 +551,13 @@ const abortRef = useRef<AbortController | null>(null);
   };
 
   const openRelease = async () => {
-    if (!releaseInfo) return;
-    setUpdateStatus('Downloading update...');
-    setUpdating(true);
+    setUpdateStatus('Opening download in browser...');
     try {
-      const exeUrl = releaseInfo.exeUrl || `https://github.com{normalizeVersion(latestVersion)}/AgentMissionControl_${normalizeVersion(latestVersion)}_x64-setup.exe`;
-      const res = await Command.create('run-cmd', ['/C', `curl.exe -fSL -o "%TEMP%\\AgentMissionControl-Setup.exe" "${exeUrl}" && start "" "%TEMP%\\AgentMissionControl-Setup.exe"`]).execute();
-      if (res.code !== 0) {
-        throw new Error(res.stderr || `Exit code ${res.code}`);
-      }
-      onLog('Update downloaded and installer launched');
-      setUpdateStatus('Installer launched!');
+      await openUpdateDownload(releaseInfo);
+      setUpdateStatus('Download started in browser');
     } catch (err) {
-      onLog(`Failed to download update: ${err instanceof Error ? err.message : String(err)}`);
-      setUpdateStatus('Failed to download update');
-    } finally {
-      setUpdating(false);
+      onLog(`Update error: ${String(err)}`);
+      setUpdateStatus('Could not open update');
     }
   };
 
@@ -571,7 +571,7 @@ const abortRef = useRef<AbortController | null>(null);
         <button
           className={"update-btn " + (hasUpdate ? '' : 'update-btn-uptodate')}
           onClick={() => void openRelease()}
-          disabled={checkingUpdate || updating}
+          disabled={checkingUpdate}
           title={hasUpdate ? `Update available: v${latestVersion}` : 'You are on the latest version'}
         >
           {checkingUpdate ? (
@@ -657,7 +657,7 @@ const abortRef = useRef<AbortController | null>(null);
         </div>
         <div className="sidebar-footer">
           <FolderOpen size={14} />
-          <span>Windows 11 • Tauri</span>
+          <span>Windows 11 â€¢ Tauri</span>
         </div>
       </aside>
 
@@ -667,7 +667,7 @@ const abortRef = useRef<AbortController | null>(null);
             <div className="page-title">{draft.name || 'Project'}</div>
             <div className="page-sub">
               <GitBranch size={14} /> {draft.githubRepo || 'No repo configured'}
-              <span className="sep">•</span>
+              <span className="sep">â€¢</span>
               <Clock size={14} /> {fmtDuration(elapsed)}
             </div>
           </div>
@@ -922,6 +922,21 @@ const abortRef = useRef<AbortController | null>(null);
                     </button>
                   )}
                 </div>
+                {ghDeviceCode && (
+                  <div style={{ marginTop: '10px', padding: '10px 12px', borderRadius: '8px', background: 'rgba(59, 130, 246, 0.14)', border: '1px solid rgba(59, 130, 246, 0.45)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                    <div>
+                      <div style={{ fontSize: '0.75rem', color: '#93c5fd' }}>Paste this code on GitHub (auto-copied):</div>
+                      <div style={{ fontSize: '1.1rem', fontWeight: 700, letterSpacing: '0.12em', color: '#ffffff', marginTop: '2px' }}>{ghDeviceCode}</div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-small"
+                      onClick={() => { void navigator.clipboard.writeText(ghDeviceCode); }}
+                    >
+                      Copy Code
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div className="settings-section">

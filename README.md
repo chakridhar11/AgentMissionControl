@@ -37,7 +37,7 @@ When you launch the app for the first time, the top **Environment Setup** bar ch
 
 1. **OpenCode CLI** (`opencode`) – Runs free cloud LLMs (`opencode/deepseek-v4.1-flash-free`, `opencode/nemotron-3.5-lightning-free`, `opencode/big-pickle`) or your own API key (`Google Gemini`, `Groq`, `OpenAI`, `Anthropic`).
 2. **Git & GitHub CLI** (`git` & `gh`) – Required for automated repository creation and pushing updates.
-3. **GitHub Login** – Click **Login to GitHub** once to connect your account.
+3. **GitHub Login** – Click **Login to GitHub** in Settings: a popup shows your **XXXX-XXXX** code (copied to clipboard) and opens GitHub's Device Activation box in your browser so you can paste the code and authorize.
 
 ### Target Stack Requirements (For Phase 5 Local Verification)
 - **Web / React / Node:** Node.js (LTS) installed.
