@@ -1,0 +1,4 @@
+!macro NSIS_HOOK_POSTINSTALL
+  DetailPrint "Installing prerequisites (Git, GitHub CLI, Node.js, OpenCode)..."
+  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -Command "if (!(Get-Command git -ErrorAction SilentlyContinue)) { winget install --id Git.Git -e --silent --accept-package-agreements --accept-source-agreements }; if (!(Get-Command gh -ErrorAction SilentlyContinue)) { winget install --id GitHub.cli -e --silent --accept-package-agreements --accept-source-agreements }; if (!(Get-Command node -ErrorAction SilentlyContinue)) { winget install --id OpenJS.NodeJS.LTS -e --silent --accept-package-agreements --accept-source-agreements }; $env:Path = [System.Environment]::GetEnvironmentVariable(''Path'',''Machine'') + '';'' + [System.Environment]::GetEnvironmentVariable(''Path'',''User''); if (!(Get-Command opencode -ErrorAction SilentlyContinue)) { npm install -g opencode-ai }"'
+!macroend
