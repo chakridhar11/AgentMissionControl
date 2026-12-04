@@ -18,7 +18,7 @@ export async function runPreflightChecks(): Promise<PreflightCheck> {
   };
 
   const checkGit = async (): Promise<boolean> => {
-    const candidates = ['git --version', 'C:\\Program Files\\Git\\cmd\\git.exe --version'];
+    const candidates = ['git --version || "C:\Program Files\Git\cmd\git.exe" --version', 'C:\\Program Files\\Git\\cmd\\git.exe --version'];
     for (const candidate of candidates) {
       try {
         const { stdout, code } = await Command.create('run-cmd', ['/C', candidate]).execute();
@@ -31,7 +31,7 @@ export async function runPreflightChecks(): Promise<PreflightCheck> {
   };
 
   const checkGh = async (): Promise<boolean> => {
-    const candidates = ['gh --version', 'C:\\Program Files\\GitHub CLI\\gh.exe --version'];
+    const candidates = ['gh --version || "C:\Program Files\GitHub CLI\gh.exe" --version', 'C:\\Program Files\\GitHub CLI\\gh.exe --version'];
     for (const candidate of candidates) {
       try {
         const { stdout, code } = await Command.create('run-cmd', ['/C', candidate]).execute();

@@ -32,7 +32,7 @@ const STORAGE_KEY = 'amc.projects.v1';
 const normalizeVersion = (v: string | null | undefined) =>
   v ? v.replace(/^v+/i, '').trim() : '';
 
-const CURRENT_VERSION = '0.1.9';
+const CURRENT_VERSION = '0.1.10';
 
 function uid() {
   return Math.random().toString(36).slice(2, 10);
@@ -354,29 +354,26 @@ const abortRef = useRef<AbortController | null>(null);
     }
   }
 
-  function cloneRepo() {
-    const repo = prompt('Enter Git repo URL (owner/repo):', 'owner/repo');
+  async function cloneRepo() {
+    const repo = prompt('Enter Git repo (owner/repo or full URL):', 'owner/repo');
     if (!repo) return;
+    const cleanRepo = repo.replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').trim();
     const githubUser = preflight?.ghLogin || '';
-    const repoName = repo.includes('/') ? repo.split('/')[1] : repo;
-    const fullRepo = githubUser ? `${githubUser}/${repoName}` : repo;
-    const cmd = `cd C:\\Projects && git clone https://github.com/${fullRepo}.git`;
-    import('child_process').then(({ exec }) => {
-      exec(cmd, (error: Error | null, _stdout: string, _stderr: string) => {
-        if (error) {
-          onLog(`Clone failed: ${error.message}`);
-        } else {
-          onLog(`Cloned ${fullRepo} to C:\\Projects`);
-          open({ directory: true }).then((path) => {
-            if (path) {
-              updateDraft('workspacePath', path);
-              updateDraft('name', path.split('\\').pop() || 'Project');
-              onLog(`Opened cloned project: ${path}`);
-            }
-          });
-        }
-      });
-    });
+    const fullRepo = cleanRepo.includes('/') ? cleanRepo : (githubUser ? `${githubUser}/${cleanRepo}` : cleanRepo);
+    const folderName = fullRepo.split('/').pop() || 'Project';
+    const targetPath = `C:\\Projects\\${folderName}`;
+    try {
+      const res = await Command.create('run-cmd', ['/C', `if not exist "C:\\Projects" mkdir "C:\\Projects" && git clone https://github.com/${fullRepo}.git "${targetPath}"`]).execute();
+      if (res.code !== 0) {
+        onLog(`Clone failed: ${res.stderr || res.stdout}`);
+      } else {
+        onLog(`Cloned ${fullRepo} to ${targetPath}`);
+        updateDraft('workspacePath', targetPath);
+        updateDraft('name', folderName);
+      }
+    } catch (err) {
+      onLog(`Clone failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   async function fetchModelOptions() {
@@ -398,17 +395,11 @@ const abortRef = useRef<AbortController | null>(null);
       { value: 'anthropic/claude-3-7-sonnet', label: 'anthropic/claude-3-7-sonnet' },
     ];
     try {
-      const { spawn } = await import('child_process');
-      const proc = spawn('opencode', ['--list-models']);
-      let stdout = '';
-      let stderr = '';
-      proc.stdout.on('data', (data: Buffer) => { stdout += data.toString(); });
-      proc.stderr.on('data', (data: Buffer) => { stderr += data.toString(); });
-      await new Promise((resolve) => proc.on('close', resolve));
-      if (stdout.trim()) {
-        const parsed = JSON.parse(stdout.trim());
-        if (Array.isArray(parsed)) {
-          setModelOptions(parsed.map((m: any) => ({ value: m, label: m })));
+      const res = await Command.create('run-cmd', ['/C', 'opencode models']).execute();
+      if (res.code === 0 && res.stdout.trim()) {
+        const lines = res.stdout.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && l.includes('/'));
+        if (lines.length > 0) {
+          setModelOptions(lines.map((m) => ({ value: m, label: m })));
           setIsModelsLoading(false);
           return;
         }
