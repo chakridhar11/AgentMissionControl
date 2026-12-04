@@ -26,7 +26,7 @@ const STORAGE_KEY = 'amc.projects.v1';
 const normalizeVersion = (v: string | null | undefined) =>
   v ? v.replace(/^v+/i, '').trim() : '';
 
-const CURRENT_VERSION = '0.1.3';
+const CURRENT_VERSION = '0.1.4';
 
 function uid() {
   return Math.random().toString(36).slice(2, 10);
@@ -238,7 +238,7 @@ const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     setCheckingUpdate(true);
-    fetch('https://api.github.com/repos/Ramcharan-77/AgentMissionControl/releases/latest', {
+    fetch('https://api.github.com/repos//AgentMissionControl/releases/latest', {
       headers: {
         'User-Agent': 'AgentMissionControl',
         'Accept': 'application/vnd.github+json',
@@ -523,7 +523,7 @@ const abortRef = useRef<AbortController | null>(null);
             onClick={() => {
               setUpdateStatus('Downloading update...');
               setUpdating(true);
-              fetch('https://api.github.com/repos/Ramcharan-77/AgentMissionControl/releases/latest', {
+              fetch('https://api.github.com/repos//AgentMissionControl/releases/latest', {
                 headers: {
                   'User-Agent': 'AgentMissionControl',
                   'Accept': 'application/vnd.github+json',
