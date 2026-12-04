@@ -26,7 +26,7 @@ const STORAGE_KEY = 'amc.projects.v1';
 const normalizeVersion = (v: string | null | undefined) =>
   v ? v.replace(/^v+/i, '').trim() : '';
 
-const CURRENT_VERSION = '0.1.1';
+const CURRENT_VERSION = '0.1.2';
 
 function uid() {
   return Math.random().toString(36).slice(2, 10);
