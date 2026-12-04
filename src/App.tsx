@@ -1,0 +1,812 @@
+import { useEffect, useMemo, useRef, useState, type JSX } from 'react';
+import { readTextFile } from '@tauri-apps/plugin-fs';
+import {
+  Play,
+  Square,
+  Plus,
+  FolderOpen,
+  TerminalSquare,
+  FileText,
+  Clock,
+  GitBranch,
+  CheckCircle2,
+  XCircle,
+  Loader2,
+  AlertTriangle,
+  Circle,
+  RefreshCw,
+} from 'lucide-react';
+import { open } from '@tauri-apps/plugin-dialog';
+import './App.css';
+import { createInitialPhases, runAutonomousPipeline } from './engine/orchestrator';
+import type { PhaseId, PhaseState, ProjectConfig } from './types';
+import { runPreflightChecks, INSTALL_COMMANDS, type PreflightCheck } from './engine/preflight';
+
+const STORAGE_KEY = 'amc.projects.v1';
+const CURRENT_VERSION = '0.1.0';
+
+function uid() {
+  return Math.random().toString(36).slice(2, 10);
+}
+
+function defaultProject(): ProjectConfig {
+  return {
+    id: uid(),
+    name: 'New Project',
+    workspacePath: 'C:\\Projects\\NewApp',
+    requirements: '',
+    stack: 'web',
+    githubRepo: '',
+    model: 'opencode/deepseek-v4.1-flash-free',
+    maxRetries: 3,
+  };
+}
+
+function loadProjects(): ProjectConfig[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return [defaultProject()];
+    const parsed = JSON.parse(raw) as ProjectConfig[];
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : [defaultProject()];
+  } catch {
+    return [defaultProject()];
+  }
+}
+
+function saveProjects(projects: ProjectConfig[]) {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(projects));
+}
+
+const PHASES_STORAGE_KEY = 'amc.phases.v1';
+
+function loadPhaseStore(): Record<string, PhaseState[]> {
+  try {
+    const raw = localStorage.getItem(PHASES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, PhaseState[]>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function savePhaseStore(store: Record<string, PhaseState[]>) {
+  try {
+    localStorage.setItem(PHASES_STORAGE_KEY, JSON.stringify(store));
+  } catch {
+    /* storage full - keep running */
+  }
+}
+
+function normalizePhases(stored: PhaseState[] | undefined): PhaseState[] {
+  const base = createInitialPhases();
+  if (!stored || !Array.isArray(stored)) return base;
+  return base.map((phase) => {
+    const saved = stored.find((p) => p.id === phase.id);
+    if (!saved) return phase;
+    return {
+      ...phase,
+      ...saved,
+      attempt: Number(saved.attempt) || 0,
+      durationMs: Number(saved.durationMs) || 0,
+      logs: Array.isArray(saved.logs) ? saved.logs : [],
+    };
+  });
+}
+
+function flattenPhaseLogs(phases: PhaseState[]): string[] {
+  return phases.flatMap((p) => p.logs).slice(-4000);
+}
+
+function fmtDuration(ms: number) {
+  const s = Math.floor(ms / 1000);
+  const m = Math.floor(s / 60);
+  const rs = s % 60;
+  return `${m}:${String(rs).padStart(2, '0')}`;
+}
+
+function requiresApiKey(model: string): boolean {
+  if (model.endsWith('-free')) return false;
+  if (model === 'opencode/big-pickle') return false;
+  return /^google\//.test(model) || /^groq\//.test(model) || /^openai\//.test(model) || /^anthropic\//.test(model);
+}
+
+function phaseDuration(phase: PhaseState, startedAt?: number) {
+  if ((phase.status === 'running' || phase.status === 'fixing') && startedAt) {
+    return Math.max(phase.durationMs, Date.now() - startedAt);
+  }
+  return phase.durationMs;
+}
+
+function phaseError(phase: PhaseState): string {
+  if (phase.status !== 'failed' && phase.status !== 'fixing') return '';
+  const errorLine = [...phase.logs]
+    .reverse()
+    .find((line) => /(error|failed|timed out|exception|denied|not found)/i.test(line));
+  const cleaned = errorLine?.replace(/^\[[^\]]+\]\s*/, '') ?? '';
+  if (phase.status === 'failed') {
+    return cleaned || `Phase failed after ${phase.attempt || 0} attempt(s).`;
+  }
+  return cleaned ? `Auto-fixing: ${cleaned}` : 'Auto-fixing detected issues...';
+}
+
+const STATUS_ICON: Record<PhaseState['status'], JSX.Element> = {
+  pending: <Circle size={14} />,
+  running: <Loader2 size={14} className="spin" />,
+  fixing: <AlertTriangle size={14} />,
+  completed: <CheckCircle2 size={14} />,
+  failed: <XCircle size={14} />,
+};
+
+export default function App() {
+  const [projects, setProjects] = useState<ProjectConfig[]>(loadProjects);
+  const [selectedId, setSelectedId] = useState<string>(() => projects[0]?.id ?? '');
+  const [draft, setDraft] = useState<ProjectConfig>(() => projects[0] ?? defaultProject());
+  const [phaseStore] = useState<Record<string, PhaseState[]>>(loadPhaseStore);
+  const [phases, setPhases] = useState<PhaseState[]>(() =>
+    normalizePhases(phaseStore[projects[0]?.id ?? '']),
+  );
+  const [activeTab, setActiveTab] = useState<'terminal' | 'artifacts'>('terminal');
+  const [activePhaseTab, setActivePhaseTab] = useState<'all' | PhaseId>('all');
+  const [terminalLines, setTerminalLines] = useState<string[]>(() =>
+    flattenPhaseLogs(normalizePhases(phaseStore[projects[0]?.id ?? ''])),
+  );
+  const [updateRequest, setUpdateRequest] = useState('');
+  const [running, setRunning] = useState(false);
+  const [latestVersion, setLatestVersion] = useState<string | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [startedAt, setStartedAt] = useState<number | null>(null);
+  const [elapsed, setElapsed] = useState(0);
+  const [artifacts, setArtifacts] = useState<Record<string, string>>({});
+const [artifactLoading, setArtifactLoading] = useState(false);
+const [preflight, setPreflight] = useState<PreflightCheck | null>(null);
+const [isModelsLoading, setIsModelsLoading] = useState(false);
+const [modelOptions, setModelOptions] = useState<{value: string; label: string}[]>([]);
+const [apiKey, setApiKey] = useState<string | undefined>(undefined);
+const abortRef = useRef<AbortController | null>(null);
+  const terminalRef = useRef<HTMLDivElement | null>(null);
+  const phaseStartRef = useRef<Partial<Record<PhaseId, number>>>({});
+  const phasesProjectRef = useRef<string>(selectedId);
+  const saveTimerRef = useRef<number | null>(null);
+
+  const selectedProject = useMemo(
+    () => projects.find((p) => p.id === selectedId) ?? projects[0],
+    [projects, selectedId],
+  );
+
+  const livePhaseId = phases.find((p) => p.status === 'running' || p.status === 'fixing')?.id;
+  const activePhase =
+    activePhaseTab === 'all' ? null : phases.find((p) => p.id === activePhaseTab) ?? null;
+  const activeLogs = activePhase ? activePhase.logs : terminalLines;
+  const activeError = activePhase ? phaseError(activePhase) : '';
+
+  useEffect(() => {
+    if (selectedProject) setDraft(selectedProject);
+  }, [selectedProject?.id]);
+
+  useEffect(() => {
+    saveProjects(projects);
+  }, [projects]);
+
+  useEffect(() => {
+    const projectId = phasesProjectRef.current;
+    if (!projectId) return;
+    phaseStore[projectId] = phases;
+    if (saveTimerRef.current !== null) return;
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      savePhaseStore(phaseStore);
+    }, 500);
+  }, [phases, phaseStore]);
+
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+        savePhaseStore(phaseStore);
+      }
+    };
+  }, [phaseStore]);
+
+  useEffect(() => {
+    if (!running || !startedAt) return;
+    const t = setInterval(() => setElapsed(Date.now() - startedAt), 500);
+    return () => clearInterval(t);
+  }, [running, startedAt]);
+
+  useEffect(() => {
+    if (livePhaseId) setActivePhaseTab(livePhaseId);
+  }, [livePhaseId]);
+
+  useEffect(() => {
+    void runPreflightChecks().then((result) => setPreflight(result));
+  }, []);
+
+  useEffect(() => {
+    void fetchModelOptions();
+  }, []);
+
+  useEffect(() => {
+    setCheckingUpdate(true);
+    fetch('https://api.github.com/repos/Ramcharan-77/AgentMissionControl/releases/latest', {
+      headers: {
+        'User-Agent': 'AgentMissionControl',
+        'Accept': 'application/vnd.github+json',
+      },
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        setLatestVersion(data.tag_name || data.name || '');
+        setCheckingUpdate(false);
+      })
+      .catch(() => {
+        setCheckingUpdate(false);
+      });
+  }, []);
+
+  useEffect(() => {
+    if (preflight?.ghLogin) {
+      updateDraft('githubRepo', preflight.ghLogin);
+    }
+  }, [preflight?.ghLogin]);
+
+  useEffect(() => {
+    terminalRef.current?.scrollTo({ top: terminalRef.current.scrollHeight });
+  }, [activePhaseTab, activeLogs.length]);
+
+  const updateDraft = <K extends keyof ProjectConfig>(key: K, value: ProjectConfig[K]) => {
+    setDraft((d) => ({ ...d, [key]: value }));
+  };
+
+  function install(tool: 'opencode' | 'git' | 'gh') {
+    const cmd = INSTALL_COMMANDS[tool];
+    if (cmd) {
+      import('child_process').then(({ exec }) => {
+        exec(cmd, (error: Error | null, _stdout: string, _stderr: string) => {
+          if (error) {
+            onLog(`Install failed: ${error.message}`);
+          } else {
+            onLog(`Install output: ${_stdout}`);
+          }
+        });
+      });
+    }
+  }
+
+  function loginGh() {
+    import('child_process').then(({ exec }) => {
+      exec('start cmd /K gh auth login --web -p https -h github.com', (error: Error | null, _stdout: string, _stderr: string) => {
+        if (error) {
+          onLog(`GitHub login failed: ${error.message}`);
+        } else {
+          onLog('GitHub login initiated');
+        }
+      });
+    });
+  }
+
+  async function openFolder() {
+    try {
+      const result = await open({ directory: true });
+      if (result) {
+        const path = result;
+        const stack = draft.stack;
+        let workspacePath = path;
+        if (stack === 'android') {
+          workspacePath = `${path}\\android-app`;
+        } else if (stack === 'python') {
+          workspacePath = `${path}\\python-app`;
+        }
+        updateDraft('workspacePath', workspacePath);
+        updateDraft('name', workspacePath.split('\\').pop() || 'Project');
+        onLog(`Project folder opened: ${workspacePath}`);
+      }
+    } catch (err) {
+      onLog(`Failed to open folder: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  function cloneRepo() {
+    const repo = prompt('Enter Git repo URL (owner/repo):', 'owner/repo');
+    if (!repo) return;
+    const githubUser = preflight?.ghLogin || '';
+    const repoName = repo.includes('/') ? repo.split('/')[1] : repo;
+    const fullRepo = githubUser ? `${githubUser}/${repoName}` : repo;
+    const cmd = `cd C:\\Projects && git clone https://github.com/${fullRepo}.git`;
+    import('child_process').then(({ exec }) => {
+      exec(cmd, (error: Error | null, _stdout: string, _stderr: string) => {
+        if (error) {
+          onLog(`Clone failed: ${error.message}`);
+        } else {
+          onLog(`Cloned ${fullRepo} to C:\\Projects`);
+          open({ directory: true }).then((path) => {
+            if (path) {
+              updateDraft('workspacePath', path);
+              updateDraft('name', path.split('\\').pop() || 'Project');
+              onLog(`Opened cloned project: ${path}`);
+            }
+          });
+        }
+      });
+    });
+  }
+
+  async function fetchModelOptions() {
+    setIsModelsLoading(true);
+    const commonModels = [
+      { value: 'opencode/deepseek-v4.1-flash-free', label: 'opencode/deepseek-v4.1-flash-free' },
+      { value: 'opencode/big-pickle', label: 'opencode/big-pickle' },
+      { value: 'opencode/nemotron-3.5-lightning-free', label: 'opencode/nemotron-3.5-lightning-free' },
+      { value: 'opencode/nemotron-3.5-super-vl-free', label: 'opencode/nemotron-3.5-super-vl-free' },
+      { value: 'opencode/mimo-v2.6-flash-free', label: 'opencode/mimo-v2.6-flash-free' },
+      { value: 'opencode/flint-40b-free', label: 'opencode/flint-40b-free' },
+      { value: 'opencode/hy4-flash-free', label: 'opencode/hy4-flash-free' },
+      { value: 'opencode/iceman-free', label: 'opencode/iceman-free' },
+      { value: 'opencode/seaglass-alpha-free', label: 'opencode/seaglass-alpha-free' },
+      { value: 'opencode/tidepool-alpha-free', label: 'opencode/tidepool-alpha-free' },
+      { value: 'google/gemini-2.5-flash', label: 'google/gemini-2.5-flash' },
+      { value: 'groq/llama-3.3-70b-versatile', label: 'groq/llama-3.3-70b-versatile' },
+      { value: 'openai/gpt-4o', label: 'openai/gpt-4o' },
+      { value: 'anthropic/claude-3-7-sonnet', label: 'anthropic/claude-3-7-sonnet' },
+    ];
+    try {
+      const { spawn } = await import('child_process');
+      const proc = spawn('opencode', ['--list-models']);
+      let stdout = '';
+      let stderr = '';
+      proc.stdout.on('data', (data: Buffer) => { stdout += data.toString(); });
+      proc.stderr.on('data', (data: Buffer) => { stderr += data.toString(); });
+      await new Promise((resolve) => proc.on('close', resolve));
+      if (stdout.trim()) {
+        const parsed = JSON.parse(stdout.trim());
+        if (Array.isArray(parsed)) {
+          setModelOptions(parsed.map((m: any) => ({ value: m, label: m })));
+          setIsModelsLoading(false);
+          return;
+        }
+      }
+      setModelOptions(commonModels);
+      setIsModelsLoading(false);
+    } catch {
+      setModelOptions(commonModels);
+      setIsModelsLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    setProjects((prev) => prev.map((p) => (p.id === draft.id ? draft : p)));
+  }, [draft]);
+
+  const selectProject = (projectId: string) => {
+    if (projectId === selectedId) return;
+    if (phasesProjectRef.current) {
+      phaseStore[phasesProjectRef.current] = phases;
+    }
+    savePhaseStore(phaseStore);
+    phasesProjectRef.current = projectId;
+    const project = projects.find((p) => p.id === projectId);
+    const nextPhases = normalizePhases(phaseStore[projectId]);
+    setSelectedId(projectId);
+    if (project) setDraft(project);
+    setPhases(nextPhases);
+    setTerminalLines(flattenPhaseLogs(nextPhases));
+    setActivePhaseTab('all');
+    phaseStartRef.current = {};
+  };
+
+  const addProject = () => {
+    if (phasesProjectRef.current) {
+      phaseStore[phasesProjectRef.current] = phases;
+    }
+    savePhaseStore(phaseStore);
+    const p = defaultProject();
+    const nextPhases = createInitialPhases();
+    phaseStore[p.id] = nextPhases;
+    phasesProjectRef.current = p.id;
+    setProjects((prev) => [...prev, p]);
+    setSelectedId(p.id);
+    setDraft(p);
+    setPhases(nextPhases);
+    setTerminalLines([]);
+    setActivePhaseTab('all');
+    phaseStartRef.current = {};
+  };
+
+  const loadArtifacts = async (workspacePath: string, silent = false) => {
+    if (!silent) setArtifactLoading(true);
+    const files = ['docs/01-research.md', 'docs/02-plan.md', 'docs/03-design.md'];
+    const next: Record<string, string> = {};
+    for (const f of files) {
+      const full = `${workspacePath.replace(/[\\/]+$/, '')}\\${f.replace(/\//g, '\\')}`;
+      try {
+        next[f] = await readTextFile(full);
+      } catch {
+        next[f] = '';
+      }
+    }
+    setArtifacts(next);
+    if (!silent) setArtifactLoading(false);
+  };
+
+  useEffect(() => {
+    if (activeTab !== 'artifacts' || !draft.workspacePath) return;
+    void loadArtifacts(draft.workspacePath);
+    if (!running) return;
+    const timer = setInterval(() => void loadArtifacts(draft.workspacePath, true), 2500);
+    return () => clearInterval(timer);
+  }, [activeTab, draft.workspacePath, running]);
+
+  const onPhaseUpdate = (phaseId: PhaseId, patch: Partial<PhaseState>) => {
+    if ((patch.status === 'running' || patch.status === 'fixing') && !phaseStartRef.current[phaseId]) {
+      phaseStartRef.current[phaseId] = Date.now();
+    }
+    setPhases((prev) =>
+      prev.map((p) => (p.id === phaseId ? { ...p, ...patch } : p)),
+    );
+    if (patch.status === 'completed' || patch.status === 'failed') {
+      if (draft.workspacePath) void loadArtifacts(draft.workspacePath);
+    }
+  };
+
+  const onLog = (line: string, phaseId?: PhaseId) => {
+    const stamped = `[${new Date().toLocaleTimeString()}] ${line}`;
+    setTerminalLines((prev) => [...prev.slice(-4000), stamped]);
+    if (phaseId) {
+      setPhases((prev) =>
+        prev.map((p) =>
+          p.id === phaseId ? { ...p, logs: [...p.logs.slice(-2000), stamped] } : p,
+        ),
+      );
+    }
+  };
+
+  const startPipeline = async (fresh = false, updateRequestText = '') => {
+    if (running) return;
+    const config = { ...draft, maxRetries: Math.max(1, Number(draft.maxRetries) || 3) };
+    updateDraft('maxRetries', config.maxRetries);
+    if (fresh) {
+      const nextPhases = createInitialPhases();
+      phaseStore[config.id] = nextPhases;
+      savePhaseStore(phaseStore);
+      setPhases(nextPhases);
+      setTerminalLines([]);
+      setActivePhaseTab('all');
+    }
+    phaseStartRef.current = {};
+    setActiveTab('terminal');
+    setRunning(true);
+    setStartedAt(Date.now());
+    setElapsed(0);
+    const ac = new AbortController();
+    abortRef.current = ac;
+    try {
+      await runAutonomousPipeline(config, onPhaseUpdate, onLog, ac.signal, {
+        fresh,
+        updateRequest: updateRequestText.trim() || undefined,
+      });
+      onLog('Pipeline finished successfully.');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      onLog(`Pipeline stopped: ${msg}`);
+    } finally {
+      setRunning(false);
+      abortRef.current = null;
+      await loadArtifacts(config.workspacePath);
+    }
+  };
+
+  const runUpdateCycle = () => {
+    const request = updateRequest.trim();
+    if (!request) return;
+    void startPipeline(false, request);
+  };
+
+  const renderUpdateWidget = () => {
+    if (!checkingUpdate && latestVersion && latestVersion !== CURRENT_VERSION) {
+      return (
+        <div className="update-widget">
+          <button
+            className="update-btn"
+            onClick={() => {
+              const url = `https://github.com/AgentMissionControl/AgentMissionControl/releases/download/${latestVersion}/AgentMissionControl-${latestVersion}-x86_64.exe`;
+              window.open(url, '_blank');
+            }}
+          >
+            <Loader2 size={12} className="spin" /> Update Available (v{latestVersion})
+          </button>
+        </div>
+      );
+    }
+    if (latestVersion && latestVersion === CURRENT_VERSION) {
+      return (
+        <div className="update-widget">
+          <span className="muted">Up to date: v{CURRENT_VERSION}</span>
+        </div>
+      );
+    }
+    return null;
+  };
+
+  const abortPipeline = () => {
+    abortRef.current?.abort();
+    onLog('Abort requested by user.');
+  };
+
+  return (
+    <div className="app">
+      <aside className="sidebar">
+        <div className="sidebar-header">
+          <div className="brand">
+            <div className="brand-mark">MC</div>
+            <div>
+              <div className="brand-title">Mission Control</div>
+              <div className="brand-sub">Autonomous AI Dashboard</div>
+            </div>
+          </div>
+          <button className="btn btn-primary btn-sm" onClick={addProject}>
+            <Plus size={14} /> New Project
+          </button>
+        </div>
+        <div className="project-list">
+          {projects.map((p) => (
+            <button
+              key={p.id}
+              className={`project-item ${p.id === selectedId ? 'active' : ''}`}
+              onClick={() => selectProject(p.id)}
+            >
+              <div className="project-name">{p.name || 'Untitled'}</div>
+              <div className="project-meta">
+                <span className="pill">{p.stack}</span>
+                <span className="muted path-ellipsis">{p.workspacePath}</span>
+              </div>
+            </button>
+          ))}
+        </div>
+        {renderUpdateWidget()}
+        <div className="sidebar-footer">
+          <FolderOpen size={14} />
+          <span>Windows 11 • Tauri</span>
+        </div>
+      </aside>
+
+      <main className="main">
+        <header className="topbar">
+          <div className="topbar-left">
+            <div className="page-title">{draft.name || 'Project'}</div>
+            <div className="page-sub">
+              <GitBranch size={14} /> {draft.githubRepo || 'No repo configured'}
+              <span className="sep">•</span>
+              <Clock size={14} /> {fmtDuration(elapsed)}
+            </div>
+          </div>
+          <div className="topbar-right">
+            <span className={`run-badge ${running ? 'running' : 'idle'}`}>
+              {running ? <Loader2 size={14} className="spin" /> : <Circle size={14} />}
+              {running ? 'Running' : 'Idle'}
+            </span>
+          </div>
+        </header>
+
+        <section className="stepper-section">
+          <div className="stepper-toolbar">
+            <span className="stepper-label">Phase Terminals</span>
+            <button
+              type="button"
+              className={`all-logs-toggle ${activePhaseTab === 'all' ? 'active' : ''}`}
+              onClick={() => setActivePhaseTab('all')}
+            >
+              <TerminalSquare size={13} /> All Logs
+            </button>
+          </div>
+          <div className="stepper">
+            {phases.map((p, i) => (
+              <button
+                type="button"
+                key={p.id}
+                className={`step ${p.status} ${activePhaseTab === p.id ? 'selected' : ''}`}
+                onClick={() => setActivePhaseTab(p.id)}
+                aria-pressed={activePhaseTab === p.id}
+              >
+                <div className="step-head">
+                  <span className="step-index">{i + 1}</span>
+                  <span className="step-title">{p.title}</span>
+                </div>
+                <div className="step-status">
+                  <span className={`status-badge ${p.status}`}>
+                    {STATUS_ICON[p.status]} {p.status}
+                  </span>
+                </div>
+                <div className="step-meta">
+                  <span>Attempt {p.attempt || 0}/{Math.max(draft.maxRetries || 3, p.attempt || 0)}</span>
+                  <span>
+                    {p.status === 'pending'
+                      ? '--:--'
+                      : fmtDuration(phaseDuration(p, phaseStartRef.current[p.id]))}
+                  </span>
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+
+        <section className="content">
+          <div className="tabs">
+            <button className={`tab ${activeTab === 'terminal' ? 'active' : ''}`} onClick={() => setActiveTab('terminal')}>
+              <TerminalSquare size={15} /> Configuration & Live Terminal
+            </button>
+            <button className={`tab ${activeTab === 'artifacts' ? 'active' : ''}`} onClick={() => setActiveTab('artifacts')}>
+              <FileText size={15} /> Live Artifacts
+            </button>
+            {activeTab === 'artifacts' && (
+              <button className="btn btn-ghost btn-sm ml-auto" onClick={() => void loadArtifacts(draft.workspacePath)}>
+                <RefreshCw size={14} /> Refresh
+              </button>
+            )}
+          </div>
+
+          {activeTab === 'terminal' ? (
+            <div className="terminal-layout">
+              <div className="panel config-panel">
+                <div className="panel-title">Project Configuration</div>
+                <div className="form-grid">
+                  <label>
+                    <span>Name</span>
+                    <input value={draft.name} onChange={(e) => updateDraft('name', e.target.value)} />
+                  </label>
+                  <label>
+                    <span>Stack</span>
+                    <select value={draft.stack} onChange={(e) => updateDraft('stack', e.target.value as ProjectConfig['stack'])}>
+                      <option value="web">web</option>
+                      <option value="android">android</option>
+                      <option value="python">python</option>
+                    </select>
+                  </label>
+                  <label className="full">
+                    <span>Workspace Path</span>
+                    <input value={draft.workspacePath} onChange={(e) => updateDraft('workspacePath', e.target.value)} />
+                  </label>
+                  <label className="full">
+                    <span>GitHub Repo (owner/name)</span>
+                    <input value={draft.githubRepo} onChange={(e) => updateDraft('githubRepo', e.target.value)} placeholder="owner/repo" />
+                  </label>
+                  <label>
+                    <span>Model</span>
+                    <select value={draft.model} onChange={(e) => updateDraft('model', e.target.value as string)}>
+                      <option value="opencode/deepseek-v4.1-flash-free">opencode/deepseek-v4.1-flash-free</option>
+                      {modelOptions.map(({value, label}) => <option key={value} value={value}>{label}</option>)}
+                    </select>
+                    {isModelsLoading && <span className="muted">Loading models...</span>}
+                  </label>
+                  {requiresApiKey(draft.model) && (
+                    <label>
+                      <span>API Key</span>
+                      <input
+                        type="password"
+                        value={apiKey || ''}
+                        onChange={(e) => setApiKey(e.target.value || undefined)}
+                        placeholder="Enter API key"
+                        className="form-control"
+                      />
+                    </label>
+                  )}
+                  <label>
+                    <span>Max Retries</span>
+                    <input type="number" min={1} max={20} value={draft.maxRetries}
+                      onChange={(e) => updateDraft('maxRetries', Number(e.target.value))} />
+                  </label>
+                  <label className="full">
+                    <span>Requirements</span>
+                    <textarea rows={8} value={draft.requirements} onChange={(e) => updateDraft('requirements', e.target.value)}
+                      placeholder="Describe what to build, constraints, acceptance criteria..." />
+                  </label>
+                  <label className="full">
+                    <span>Add Feature / Request Update</span>
+                    <textarea rows={4} value={updateRequest} onChange={(e) => setUpdateRequest(e.target.value)}
+                      placeholder="Describe a feature or change to add. Runs planning, implementation, testing, quality, and deployment only." />
+                  </label>
+                  {preflight?.opencode === false && <div className="install-row"><button className="btn btn-small btn-opencode" onClick={() => install('opencode')}>Install opencode-ai</button> <span>{INSTALL_COMMANDS.opencode}</span></div>}
+                  {preflight?.git === false && <div className="install-row"><button className="btn btn-small btn-git" onClick={() => install('git')}>Install Git</button> <span>{INSTALL_COMMANDS.git}</span></div>}
+                  {preflight?.gh === false && <div className="install-row"><button className="btn btn-small btn-gh" onClick={() => install('gh')}>Install GitHub CLI</button> <span>{INSTALL_COMMANDS.gh}</span></div>}
+                  {preflight?.ghLogin === null && <button className="btn btn-link gh-login-btn" onClick={() => loginGh()}>Login to GitHub</button>}
+                  {preflight?.ghLogin && <span className="muted">GitHub user: {preflight.ghLogin}</span>}
+                </div>
+                <div className="actions">
+                  <button className="btn btn-primary" onClick={() => void startPipeline()} disabled={running || !draft.workspacePath.trim()}>
+                    <Play size={15} /> Start / Resume Pipeline
+                  </button>
+                  <button className="btn btn-primary" onClick={runUpdateCycle}
+                    disabled={running || !draft.workspacePath.trim() || !updateRequest.trim()}>
+                    <GitBranch size={15} /> Run Update Cycle
+                  </button>
+                  <button className="btn btn-warn" onClick={() => void startPipeline(true)} disabled={running || !draft.workspacePath.trim()}>
+                    <RefreshCw size={15} /> Reset & Run Fresh
+                  </button>
+                  <button className="btn btn-danger" onClick={abortPipeline} disabled={!running}>
+                    <Square size={15} /> Abort
+                  </button>
+                  <button className="btn btn-small btn-open-folder" onClick={() => openFolder()}>
+                    <FolderOpen size={13} /> Open Project Folder
+                  </button>
+                  <button className="btn btn-small btn-clone-repo" onClick={() => cloneRepo()}>
+                    <GitBranch size={13} /> Clone Git Repo
+                  </button>
+                </div>
+              </div>
+
+              <div className="panel terminal-panel">
+                <div className="phase-terminal-header">
+                  <div className="phase-terminal-heading">
+                    <span className={`phase-terminal-icon ${activePhase?.status ?? 'all'}`}>
+                      {activePhase ? STATUS_ICON[activePhase.status] : <TerminalSquare size={16} />}
+                    </span>
+                    <div className="phase-terminal-text">
+                      <div className="phase-terminal-name">
+                        {activePhase ? `${activePhase.title} Terminal` : 'All Logs'}
+                      </div>
+                      <div className="phase-terminal-meta">
+                        {activePhase ? (
+                          <>
+                            <span className={`status-badge ${activePhase.status}`}>
+                              {STATUS_ICON[activePhase.status]} {activePhase.status}
+                            </span>
+                            <span>
+                              Attempt {activePhase.attempt || 0}/
+                              {Math.max(draft.maxRetries || 3, activePhase.attempt || 0)}
+                            </span>
+                            <span className="phase-terminal-timer">
+                              <Clock size={12} />
+                              {fmtDuration(phaseDuration(activePhase, phaseStartRef.current[activePhase.id]))}
+                            </span>
+                          </>
+                        ) : (
+                          <span>Combined stream from all 7 phases</span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <span className="muted">{activeLogs.length} lines</span>
+                </div>
+                {activeError && (
+                  <div className={`phase-error-banner ${activePhase?.status === 'failed' ? 'failed' : 'fixing'}`}>
+                    <AlertTriangle size={14} />
+                    <span>{activeError}</span>
+                  </div>
+                )}
+                <div className="terminal" ref={terminalRef}>
+                  {activeLogs.length === 0 ? (
+                    <div className="terminal-empty">
+                      {activePhase
+                        ? `Waiting for ${activePhase.title} output...`
+                        : 'Pipeline output will stream here...'}
+                    </div>
+                  ) : (
+                    activeLogs.map((line, i) => (
+                      <div key={i} className={`term-line ${line.includes('failed') || line.includes('Error') ? 'err' : ''} ${line.includes('completed') ? 'ok' : ''}`}>
+                        {line}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="artifacts-layout">
+              {['docs/01-research.md', 'docs/02-plan.md', 'docs/03-design.md'].map((file) => (
+                <div key={file} className="panel artifact-panel">
+                  <div className="panel-title">
+                    <span>{file}</span>
+                    <span className="muted">{artifacts[file] ? `${artifacts[file].length} chars` : 'missing'}</span>
+                  </div>
+                  <pre className="artifact-content">
+                    {artifactLoading ? 'Loading...' : (artifacts[file] || 'File not found or empty.')}
+                  </pre>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </main>
+    </div>
+  );
+}
