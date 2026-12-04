@@ -552,7 +552,7 @@ const abortRef = useRef<AbortController | null>(null);
     try {
       const exeUrl = releaseInfo.exeUrl ?? releaseInfo.htmlUrl;
       const { exec } = await import('child_process');
-      const cmd = `powershell -Command "[System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri '${exeUrl}' -OutFile '$env:TEMP\\AgentMissionControl-Setup.exe'; Start-Process '$env:TEMP\\AgentMissionControl-Setup.exe'``;
+      const cmd = `powershell -Command "[System.Net.ServicePointManager]::SecurityProtocol = [System.Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri '${exeUrl}' -OutFile '$env:TEMP\\AgentMissionControl-Setup.exe'; Start-Process '$env:TEMP\\AgentMissionControl-Setup.exe'`;
       exec(cmd, (error: Error | null, _stdout: string, _stderr: string) => {
         if (error) {
           onLog(`Failed to download update: ${error.message}`);
@@ -578,7 +578,7 @@ const abortRef = useRef<AbortController | null>(null);
     return (
       <div className="update-widget">
         <button
-          className={`update-btn ${hasUpdate ? '' : 'update-btn-uptodate'}`}
+          className={"update-btn " + (hasUpdate ? '' : 'update-btn-uptodate')}
           onClick={() => void openRelease()}
           disabled={checkingUpdate || updating}
           title={hasUpdate ? `Update available: v${latestVersion}` : 'You are on the latest version'}
@@ -634,7 +634,7 @@ const abortRef = useRef<AbortController | null>(null);
           {projects.map((p) => (
             <button
               key={p.id}
-              className={`project-item ${p.id === selectedId ? 'active' : ''}`}
+              className={"project-item " + (p.id === selectedId ? 'active' : '')}
               onClick={() => selectProject(p.id)}
             >
               <div className="project-name">{p.name || 'Untitled'}</div>
@@ -681,7 +681,7 @@ const abortRef = useRef<AbortController | null>(null);
             </div>
           </div>
           <div className="topbar-right">
-            <span className={`run-badge ${running ? 'running' : 'idle'}`}>
+            <span className={"run-badge " + (running ? 'running' : 'idle')}>
               {running ? <Loader2 size={14} className="spin" /> : <Circle size={14} />}
               {running ? 'Running' : 'Idle'}
             </span>
@@ -693,7 +693,7 @@ const abortRef = useRef<AbortController | null>(null);
             <span className="stepper-label">Phase Terminals</span>
             <button
               type="button"
-              className={`all-logs-toggle ${activePhaseTab === 'all' ? 'active' : ''}`}
+              className={"all-logs-toggle " + (activePhaseTab === 'all' ? 'active' : '')}
               onClick={() => setActivePhaseTab('all')}
             >
               <TerminalSquare size={13} /> All Logs
@@ -704,7 +704,7 @@ const abortRef = useRef<AbortController | null>(null);
               <button
                 type="button"
                 key={p.id}
-                className={`step ${p.status} ${activePhaseTab === p.id ? 'selected' : ''}`}
+                className={"step " + p.status + " " + (activePhaseTab === p.id ? 'selected' : '')}
                 onClick={() => setActivePhaseTab(p.id)}
                 aria-pressed={activePhaseTab === p.id}
               >
@@ -713,7 +713,7 @@ const abortRef = useRef<AbortController | null>(null);
                   <span className="step-title">{p.title}</span>
                 </div>
                 <div className="step-status">
-                  <span className={`status-badge ${p.status}`}>
+                  <span className={"status-badge " + p.status}>
                     {STATUS_ICON[p.status]} {p.status}
                   </span>
                 </div>
@@ -732,10 +732,10 @@ const abortRef = useRef<AbortController | null>(null);
 
         <section className="content">
           <div className="tabs">
-            <button className={`tab ${activeTab === 'terminal' ? 'active' : ''}`} onClick={() => setActiveTab('terminal')}>
+            <button className={"tab " + (activeTab === 'terminal' ? 'active' : '')} onClick={() => setActiveTab('terminal')}>
               <TerminalSquare size={15} /> Configuration & Live Terminal
             </button>
-            <button className={`tab ${activeTab === 'artifacts' ? 'active' : ''}`} onClick={() => setActiveTab('artifacts')}>
+            <button className={"tab " + (activeTab === 'artifacts' ? 'active' : '')} onClick={() => setActiveTab('artifacts')}>
               <FileText size={15} /> Live Artifacts
             </button>
             {activeTab === 'artifacts' && (
@@ -826,7 +826,7 @@ const abortRef = useRef<AbortController | null>(null);
               <div className="panel terminal-panel">
                 <div className="phase-terminal-header">
                   <div className="phase-terminal-heading">
-                    <span className={`phase-terminal-icon ${activePhase?.status ?? 'all'}`}>
+                    <span className={"phase-terminal-icon " + (activePhase?.status ?? 'all')}>
                       {activePhase ? STATUS_ICON[activePhase.status] : <TerminalSquare size={16} />}
                     </span>
                     <div className="phase-terminal-text">
@@ -836,7 +836,7 @@ const abortRef = useRef<AbortController | null>(null);
                       <div className="phase-terminal-meta">
                         {activePhase ? (
                           <>
-                            <span className={`status-badge ${activePhase.status}`}>
+                            <span className={"status-badge " + activePhase.status}>
                               {STATUS_ICON[activePhase.status]} {activePhase.status}
                             </span>
                             <span>
@@ -857,7 +857,7 @@ const abortRef = useRef<AbortController | null>(null);
                   <span className="muted">{activeLogs.length} lines</span>
                 </div>
                 {activeError && (
-                  <div className={`phase-error-banner ${activePhase?.status === 'failed' ? 'failed' : 'fixing'}`}>
+                  <div className={"phase-error-banner " + (activePhase?.status === 'failed' ? 'failed' : 'fixing')}>
                     <AlertTriangle size={14} />
                     <span>{activeError}</span>
                   </div>
@@ -871,7 +871,7 @@ const abortRef = useRef<AbortController | null>(null);
                     </div>
                   ) : (
                     activeLogs.map((line, i) => (
-                      <div key={i} className={`term-line ${line.includes('failed') || line.includes('Error') ? 'err' : ''} ${line.includes('completed') ? 'ok' : ''}`}>
+                      <div key={i} className={"term-line " + (line.includes('failed') || line.includes('Error') ? 'err' : '') + " " + (line.includes('completed') ? 'ok' : '')}>
                         {line}
                       </div>
                     ))
@@ -938,48 +938,60 @@ const abortRef = useRef<AbortController | null>(null);
                 <div className="dependency-list">
                   <div className="dependency-row">
                     <div className="dependency-info">
-                      <span className={`dep-dot ${preflight?.opencode ? 'ok' : 'missing'}`} />
+                      <span className={preflight?.opencode === false ? 'dep-dot ok' : 'dep-dot missing'} />
                       <span className="dependency-name">opencode-ai</span>
                       <span className="muted">{preflight?.opencode ? 'Installed' : 'Missing'}</span>
                     </div>
                     {preflight?.opencode === false && (
                       <button className="btn btn-small btn-opencode" onClick={() => install('opencode')} disabled={isInstalling}>
                         {isInstalling ? (
-                          <Loader2 size={13} className="spin" /> Installing
+                          <>
+                            <Loader2 size={13} /> Installing
+                          </>
                         ) : (
-                          <Download size={13} /> Install
+                          <>
+                            <Download size={13} /> Install
+                          </>
                         )}
                       </button>
                     )}
                   </div>
                   <div className="dependency-row">
                     <div className="dependency-info">
-                      <span className={`dep-dot ${preflight?.git ? 'ok' : 'missing'}`} />
+                      <span className={preflight?.git === false ? 'dep-dot ok' : 'dep-dot missing'} />
                       <span className="dependency-name">Git</span>
                       <span className="muted">{preflight?.git ? 'Installed' : 'Missing'}</span>
                     </div>
                     {preflight?.git === false && (
                       <button className="btn btn-small btn-git" onClick={() => install('git')} disabled={isInstalling}>
                         {isInstalling ? (
-                          <Loader2 size={13} className="spin" /> Installing
+                          <>
+                            <Loader2 size={13} /> Installing
+                          </>
                         ) : (
-                          <Download size={13} /> Install
+                          <>
+                            <Download size={13} /> Install
+                          </>
                         )}
                       </button>
                     )}
                   </div>
                   <div className="dependency-row">
                     <div className="dependency-info">
-                      <span className={`dep-dot ${preflight?.gh ? 'ok' : 'missing'}`} />
+                      <span className={preflight?.gh === false ? 'dep-dot ok' : 'dep-dot missing'} />
                       <span className="dependency-name">GitHub CLI</span>
                       <span className="muted">{preflight?.gh ? 'Installed' : 'Missing'}</span>
                     </div>
                     {preflight?.gh === false && (
                       <button className="btn btn-small btn-gh" onClick={() => install('gh')} disabled={isInstalling}>
                         {isInstalling ? (
-                          <Loader2 size={13} className="spin" /> Installing
+                          <>
+                            <Loader2 size={13} /> Installing
+                          </>
                         ) : (
-                          <Download size={13} /> Install
+                          <>
+                            <Download size={13} /> Install
+                          </>
                         )}
                       </button>
                     )}
