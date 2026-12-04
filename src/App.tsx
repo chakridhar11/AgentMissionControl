@@ -26,7 +26,7 @@ const STORAGE_KEY = 'amc.projects.v1';
 const normalizeVersion = (v: string | null | undefined) =>
   v ? v.replace(/^v+/i, '').trim() : '';
 
-const CURRENT_VERSION = '0.1.2';
+const CURRENT_VERSION = '0.1.3';
 
 function uid() {
   return Math.random().toString(36).slice(2, 10);
@@ -161,8 +161,9 @@ export default function App() {
   const [updateRequest, setUpdateRequest] = useState('');
   const [running, setRunning] = useState(false);
   const [latestVersion, setLatestVersion] = useState<string | null>(null);
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [updating, setUpdating] = useState(false);
+const [checkingUpdate, setCheckingUpdate] = useState(false);
+const [updating, setUpdating] = useState(false);
+const [updateStatus, setUpdateStatus] = useState('');
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const [artifacts, setArtifacts] = useState<Record<string, string>>({});
@@ -245,7 +246,7 @@ const abortRef = useRef<AbortController | null>(null);
     })
       .then((res) => res.json())
       .then((data) => {
-        setLatestVersion(data.tag_name || data.name || '');
+        setLatestVersion((data.tag_name || data.name || '').replace(/^v+/i, ''));
         setCheckingUpdate(false);
       })
       .catch(() => {
@@ -520,6 +521,7 @@ const abortRef = useRef<AbortController | null>(null);
           <button
             className="update-btn"
             onClick={() => {
+              setUpdateStatus('Downloading update...');
               setUpdating(true);
               fetch('https://api.github.com/repos/Ramcharan-77/AgentMissionControl/releases/latest', {
                 headers: {
@@ -533,12 +535,12 @@ const abortRef = useRef<AbortController | null>(null);
                   if (exeAsset) {
                     import('child_process').then(({ exec }) => {
                       exec(
-                        `cmd /C curl -fSL -o " %USERPROFILE%\\Downloads\\AgentMissionControl-Update.exe" ${exeAsset.browser_download_url}`,
+                        `powershell -Command "Invoke-WebRequest -Uri '${exeAsset.browser_download_url}' -OutFile '%USERPROFILE%\\Downloads\\AgentMissionControl-Update.exe'; Start-Process '%USERPROFILE%\\Downloads\\AgentMissionControl-Update.exe'"`,
                         (error: Error | null, _stdout: string, _stderr: string) => {
                           if (error) {
-                            onLog(`Update download failed: ${error.message}`);
+                            setUpdateStatus(`Error: ${error.message}`);
                           } else {
-                            exec(`start %USERPROFILE%\\Downloads\\AgentMissionControl-Update.exe`);
+                            setUpdateStatus('Update downloaded and launched');
                           }
                           setUpdating(false);
                         },
@@ -552,12 +554,14 @@ const abortRef = useRef<AbortController | null>(null);
                   }
                 })
                 .catch(() => {
+                  setUpdateStatus('Error checking for updates');
                   setUpdating(false);
                 });
             }}
           >
             <Loader2 size={12} className="spin" /> Update Available (v{latestVersion})
           </button>
+          {updateStatus && <span className="muted">{updateStatus}</span>}
         </div>
       );
     }
