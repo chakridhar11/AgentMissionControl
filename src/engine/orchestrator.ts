@@ -91,6 +91,11 @@ function truncate(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}...` : text;
 }
 
+function sanitizeLog(text: string, apiKey: string | undefined): string {
+  if (!apiKey) return text;
+  return text.split(apiKey).join('***REDACTED***');
+}
+
 function parseOutputLine(line: string): { isJson: boolean; display: string | null } {
   let parsed: unknown;
   try {
@@ -160,11 +165,13 @@ export async function execCmd(
   onLog: LogHandler,
   phaseId: PhaseId,
   signal?: AbortSignal,
+  apiKey?: string,
 ): Promise<CommandResult> {
   assertNotAborted(signal);
   const normalizedCwd = cwd.replace(/\//g, '\\');
   await ensureDir(normalizedCwd);
-  onLog(`$ ${command}`, phaseId);
+  const sanitizedCommand = sanitizeLog(`$ ${command}`, apiKey);
+  onLog(sanitizedCommand, phaseId);
 
   const cmd = Command.create('run-cmd', ['/C', `${command} < NUL`], { cwd: normalizedCwd });
   let output = '';
@@ -251,14 +258,19 @@ export async function runOpenCode(
   assertNotAborted(signal);
   await ensureDir(cwd);
 
+  const sanitizedOnLog = (line: string, phaseId?: PhaseId) => {
+    const text = sanitizeLog(line, apiKey);
+    onLog(text, phaseId);
+  };
+
   const promptPath = joinPath(cwd, PROMPT_FILE);
   await writeTextFile(promptPath, prompt);
-  onLog(`[${phaseId}] Wrote prompt to ${PROMPT_FILE} (${prompt.length} chars).`, phaseId);
+  sanitizedOnLog(`[${phaseId}] Wrote prompt to ${PROMPT_FILE} (${prompt.length} chars).`, phaseId);
 
   const now = Date.now();
   const wait = Math.max(0, 5000 - (now - lastOpenCodeAt));
   if (wait > 0) {
-    onLog(`[${phaseId}] Rate-limit cooldown ${Math.ceil(wait / 1000)}s...`, phaseId);
+    sanitizedOnLog(`[${phaseId}] Rate-limit cooldown ${Math.ceil(wait / 1000)}s...`, phaseId);
     await sleep(wait);
   }
 
@@ -275,16 +287,16 @@ export async function runOpenCode(
     const instruction = `Follow all instructions in the attached ${PROMPT_FILE} file strictly.`;
     const baseCommand = `opencode run --auto --format json -m ${model} -f ${PROMPT_FILE} -- "${instruction}"`;
     const fileCommand = envVarCmd() + baseCommand;
-    let result = await execCmd(fileCommand, cwd, onLog, phaseId, signal);
+    let result = await execCmd(fileCommand, cwd, onLog, phaseId, signal, apiKey);
 
     const flagUnsupported =
       result.code !== 0 &&
       /(unknown|unexpected|invalid|unrecognized|usage)/i.test(result.output) &&
       /\-f\b/.test(result.output);
     if (flagUnsupported) {
-      onLog(`[${phaseId}] "-f" unsupported by opencode, piping prompt via stdin.`, phaseId);
+      sanitizedOnLog(`[${phaseId}] "-f" unsupported by opencode, piping prompt via stdin.`, phaseId);
       const typeCommand = envVarCmd() + `type ${PROMPT_FILE} | opencode run --auto --format json -m ${model} -- "${instruction}"`;
-      result = await execCmd(typeCommand, cwd, onLog, phaseId, signal);
+      result = await execCmd(typeCommand, cwd, onLog, phaseId, signal, apiKey);
     }
     return result;
   } finally {
@@ -319,9 +331,9 @@ async function withRetries(
     }
     if (result.ok) return;
     feedback = result.feedback || 'Verification failed.';
-    onLog(`[${phaseId}] Attempt ${attempt} failed: ${feedback}`, phaseId);
+    onLog(sanitizeLog(`[${phaseId}] Attempt ${attempt} failed: ${feedback}`, config.apiKey), phaseId);
     if (attempt < config.maxRetries) {
-      onLog(`[${phaseId}] Cooling down 5s before retry...`, phaseId);
+      onLog(sanitizeLog(`[${phaseId}] Cooling down 5s before retry...`, config.apiKey), phaseId);
       await sleep(5000);
     }
   }

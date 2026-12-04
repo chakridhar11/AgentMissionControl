@@ -57,7 +57,11 @@ function loadProjects(): ProjectConfig[] {
 }
 
 function saveProjects(projects: ProjectConfig[]) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(projects));
+  const sanitized = projects.map((p) => {
+    const { apiKey, ...rest } = p;
+    return rest;
+  });
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(sanitized));
 }
 
 const PHASES_STORAGE_KEY = 'amc.phases.v1';
