@@ -503,6 +503,7 @@ async function phaseQuality(config: ProjectConfig, ctx: Ctx) {
       feedback ? `Previous verification feedback: ${feedback}` : '',
       `Only when the codebase fully satisfies requirements and is polished, output <QUALITY_PASSED>.`,
       `When you output <QUALITY_PASSED>, also write a brief audit summary to docs/04-quality.md that contains the marker QUALITY_PASSED.`,
+      `Also write docs/05-risk.md with identified security, dependency, and edge-case risks and concrete mitigations.`,
       `If anything is missing or broken, fix it and do NOT output <QUALITY_PASSED>.`,
     ].filter(Boolean).join('\n');
     const ai = await runOpenCode(prompt, cwd, config.model, onLog, 'quality', signal, config.apiKey);
@@ -606,6 +607,7 @@ interface Ctx {
 export interface PipelineOptions {
   fresh?: boolean;
   updateRequest?: string;
+  deployEnabled?: boolean;
 }
 
 async function phaseAlreadyComplete(phaseId: PhaseId, ctx: Ctx): Promise<boolean> {
@@ -641,6 +643,7 @@ export async function runAutonomousPipeline(
   const docsDir = joinPath(cwd, 'docs');
   const updateRequest = options.updateRequest?.trim() ?? '';
   const updateMode = updateRequest.length > 0;
+  const deployEnabled = options.deployEnabled ?? true;
   const ctx: Ctx = { cwd, docsDir, onPhaseUpdate, onLog, signal, updateRequest };
 
   await ensureDir(cwd);
@@ -665,6 +668,11 @@ export async function runAutonomousPipeline(
 
   for (const phase of PHASES) {
     assertNotAborted(signal);
+    if (phase.id === 'deployment' && !deployEnabled) {
+      onPhaseUpdate(phase.id, { status: 'completed', durationMs: 0, logs: [] });
+      onLog('=== Deployment skipped (disabled in settings) ===', phase.id);
+      continue;
+    }
     const started = Date.now();
 
     if (updateMode && (phase.id === 'research' || phase.id === 'design')) {

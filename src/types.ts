@@ -39,3 +39,10 @@ export interface CommandResult {
 
 export type PhaseUpdateHandler = (phaseId: PhaseId, patch: Partial<PhaseState>) => void;
 export type LogHandler = (line: string, phaseId?: PhaseId) => void;
+
+export type ThemeMode = 'dark' | 'light';
+
+export interface AppSettings {
+  deployEnabled: boolean;
+  theme: ThemeMode;
+}

@@ -23,18 +23,28 @@ import {
   LogOut,
   Download,
   Trash2,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { open } from '@tauri-apps/plugin-dialog';
 import './App.css';
 import { createInitialPhases, runAutonomousPipeline } from './engine/orchestrator';
-import type { PhaseId, PhaseState, ProjectConfig } from './types';
+import type { AppSettings, PhaseId, PhaseState, ProjectConfig } from './types';
 import { runPreflightChecks, INSTALL_COMMANDS, type PreflightCheck } from './engine/preflight';
 
 const STORAGE_KEY = 'amc.projects.v1';
+const SETTINGS_STORAGE_KEY = 'amc.settings.v1';
+const ARTIFACT_FILES = [
+  'docs/01-research.md',
+  'docs/02-plan.md',
+  'docs/03-design.md',
+  'docs/04-quality.md',
+  'docs/05-risk.md',
+];
 const normalizeVersion = (v: string | null | undefined) =>
   v ? v.replace(/^v+/i, '').trim() : '';
 
-const CURRENT_VERSION = '0.1.12';
+const CURRENT_VERSION = '0.1.13';
 
 function uid() {
   return Math.random().toString(36).slice(2, 10);
@@ -70,6 +80,26 @@ function saveProjects(projects: ProjectConfig[]) {
     return rest;
   });
   localStorage.setItem(STORAGE_KEY, JSON.stringify(sanitized));
+}
+
+
+
+function loadSettings(): AppSettings {
+  try {
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return { deployEnabled: true, theme: 'dark' };
+    const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    return {
+      deployEnabled: typeof parsed.deployEnabled === 'boolean' ? parsed.deployEnabled : true,
+      theme: parsed.theme === 'light' ? 'light' : 'dark',
+    };
+  } catch {
+    return { deployEnabled: true, theme: 'dark' };
+  }
+}
+
+function saveSettings(settings: AppSettings) {
+  localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
 }
 
 const PHASES_STORAGE_KEY = 'amc.phases.v1';
@@ -169,21 +199,22 @@ export default function App() {
   const [updateRequest, setUpdateRequest] = useState('');
   const [running, setRunning] = useState(false);
   const [latestVersion, setLatestVersion] = useState<string | null>(null);
-const [checkingUpdate, setCheckingUpdate] = useState(false);
-const [updateStatus, setUpdateStatus] = useState('');
-const [releaseInfo, setReleaseInfo] = useState<{ tag: string; exeUrl: string | null; htmlUrl: string } | null>(null);
-const [settingsOpen, setSettingsOpen] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState('');
+  const [releaseInfo, setReleaseInfo] = useState<{ tag: string; exeUrl: string | null; htmlUrl: string } | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settings, setSettings] = useState<AppSettings>(loadSettings);
   const [startedAt, setStartedAt] = useState<number | null>(null);
   const [elapsed, setElapsed] = useState(0);
   const [artifacts, setArtifacts] = useState<Record<string, string>>({});
-const [artifactLoading, setArtifactLoading] = useState(false);
-const [preflight, setPreflight] = useState<PreflightCheck | null>(null);
-const [isModelsLoading, setIsModelsLoading] = useState(false);
-const [isInstalling, setIsInstalling] = useState(false);
+  const [artifactLoading, setArtifactLoading] = useState(false);
+  const [preflight, setPreflight] = useState<PreflightCheck | null>(null);
+  const [isModelsLoading, setIsModelsLoading] = useState(false);
+  const [isInstalling, setIsInstalling] = useState(false);
   const [ghDeviceCode, setGhDeviceCode] = useState<string | null>(null);
-const [modelOptions, setModelOptions] = useState<{value: string; label: string}[]>([]);
-const [apiKey, setApiKey] = useState<string | undefined>(undefined);
-const abortRef = useRef<AbortController | null>(null);
+  const [modelOptions, setModelOptions] = useState<{value: string; label: string}[]>([]);
+  const [apiKey, setApiKey] = useState<string | undefined>(undefined);
+  const abortRef = useRef<AbortController | null>(null);
   const terminalRef = useRef<HTMLDivElement | null>(null);
   const phaseStartRef = useRef<Partial<Record<PhaseId, number>>>({});
   const phasesProjectRef = useRef<string>(selectedId);
@@ -234,6 +265,11 @@ const abortRef = useRef<AbortController | null>(null);
     const t = setInterval(() => setElapsed(Date.now() - startedAt), 500);
     return () => clearInterval(t);
   }, [running, startedAt]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = settings.theme;
+    saveSettings(settings);
+  }, [settings]);
 
   useEffect(() => {
     if (livePhaseId) setActivePhaseTab(livePhaseId);
@@ -463,9 +499,8 @@ const abortRef = useRef<AbortController | null>(null);
 
   const loadArtifacts = async (workspacePath: string, silent = false) => {
     if (!silent) setArtifactLoading(true);
-    const files = ['docs/01-research.md', 'docs/02-plan.md', 'docs/03-design.md'];
     const next: Record<string, string> = {};
-    for (const f of files) {
+    for (const f of ARTIFACT_FILES) {
       const full = `${workspacePath.replace(/[\\/]+$/, '')}\\${f.replace(/\//g, '\\')}`;
       try {
         next[f] = await readTextFile(full);
@@ -532,6 +567,7 @@ const abortRef = useRef<AbortController | null>(null);
       await runAutonomousPipeline(config, onPhaseUpdate, onLog, ac.signal, {
         fresh,
         updateRequest: updateRequestText.trim() || undefined,
+        deployEnabled: settings.deployEnabled,
       });
       onLog('Pipeline finished successfully.');
     } catch (err) {
@@ -652,6 +688,15 @@ const abortRef = useRef<AbortController | null>(null);
           <button className="settings-btn" onClick={() => setSettingsOpen(true)}>
             <Settings size={14} /> Settings &amp; GitHub
             {preflight?.ghLogin ? <span className="settings-user">@{preflight.ghLogin}</span> : null}
+          </button>
+          <button
+            className="settings-btn theme-toggle-btn"
+            onClick={() => setSettings((s) => ({ ...s, theme: s.theme === 'dark' ? 'light' : 'dark' }))}
+            title="Toggle theme"
+          >
+            {settings.theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
+            {settings.theme === 'dark' ? 'Light Mode' : 'Dark Mode'}
+            <span className="theme-pill">{settings.theme}</span>
           </button>
           {renderUpdateWidget()}
         </div>
@@ -791,11 +836,11 @@ const abortRef = useRef<AbortController | null>(null);
                     <textarea rows={8} value={draft.requirements} onChange={(e) => updateDraft('requirements', e.target.value)}
                       placeholder="Describe what to build, constraints, acceptance criteria..." />
                   </label>
-                  <label className="full">
-                    <span>Add Feature / Request Update</span>
-                    <textarea rows={4} value={updateRequest} onChange={(e) => setUpdateRequest(e.target.value)}
-                      placeholder="Describe a feature or change to add. Runs planning, implementation, testing, quality, and deployment only." />
-                  </label>
+                    <label className="full">
+                      <span>Add Feature / Request Update</span>
+                      <textarea rows={4} value={updateRequest} onChange={(e) => setUpdateRequest(e.target.value)}
+                        placeholder="Describe a feature or change to add. Runs planning, implementation, testing, quality, and deployment (if enabled)." />
+                    </label>
                 </div>
                 <div className="actions">
                   <button className="btn btn-primary" onClick={() => void startPipeline()} disabled={running || !draft.workspacePath.trim()}>
@@ -872,7 +917,7 @@ const abortRef = useRef<AbortController | null>(null);
             </div>
           ) : (
             <div className="artifacts-layout">
-              {['docs/01-research.md', 'docs/02-plan.md', 'docs/03-design.md'].map((file) => (
+              {ARTIFACT_FILES.map((file) => (
                 <div key={file} className="panel artifact-panel">
                   <div className="panel-title">
                     <span>{file}</span>
@@ -901,6 +946,35 @@ const abortRef = useRef<AbortController | null>(null);
               </button>
             </div>
             <div className="modal-body">
+              <div className="settings-section">
+                <div className="settings-label">Pipeline</div>
+                <div className="settings-toggle-row">
+                  <div>
+                    <div className="dependency-name">Enable Git Deployment</div>
+                    <div className="muted">Run the final commit/push phase (saved locally)</div>
+                  </div>
+                  <button
+                    type="button"
+                    className={"toggle-switch " + (settings.deployEnabled ? 'on' : '')}
+                    onClick={() => setSettings((s) => ({ ...s, deployEnabled: !s.deployEnabled }))}
+                    aria-pressed={settings.deployEnabled}
+                    aria-label="Enable Git Deployment"
+                  >
+                    <span className="toggle-knob" />
+                  </button>
+                </div>
+                <div className="settings-toggle-row">
+                  <div>
+                    <div className="dependency-name">Theme</div>
+                    <div className="muted">Switch between dark and light appearance</div>
+                  </div>
+                  <div className="theme-segment">
+                    <button type="button" className={settings.theme === 'dark' ? 'active' : ''} onClick={() => setSettings((s) => ({ ...s, theme: 'dark' }))}><Moon size={12} /> Dark</button>
+                    <button type="button" className={settings.theme === 'light' ? 'active' : ''} onClick={() => setSettings((s) => ({ ...s, theme: 'light' }))}><Sun size={12} /> Light</button>
+                  </div>
+                </div>
+              </div>
+
               <div className="settings-section">
                 <div className="settings-label">GitHub Account</div>
                 <div className="gh-account-row">
@@ -944,7 +1018,7 @@ const abortRef = useRef<AbortController | null>(null);
                 <div className="dependency-list">
                   <div className="dependency-row">
                     <div className="dependency-info">
-                      <span className={preflight?.opencode === false ? 'dep-dot ok' : 'dep-dot missing'} />
+                      <span className={preflight?.opencode ? 'dep-dot ok' : 'dep-dot missing'} />
                       <span className="dependency-name">opencode-ai</span>
                       <span className="muted">{preflight?.opencode ? 'Installed' : 'Missing'}</span>
                     </div>
@@ -964,7 +1038,7 @@ const abortRef = useRef<AbortController | null>(null);
                   </div>
                   <div className="dependency-row">
                     <div className="dependency-info">
-                      <span className={preflight?.git === false ? 'dep-dot ok' : 'dep-dot missing'} />
+                      <span className={preflight?.git ? 'dep-dot ok' : 'dep-dot missing'} />
                       <span className="dependency-name">Git</span>
                       <span className="muted">{preflight?.git ? 'Installed' : 'Missing'}</span>
                     </div>
@@ -984,7 +1058,7 @@ const abortRef = useRef<AbortController | null>(null);
                   </div>
                   <div className="dependency-row">
                     <div className="dependency-info">
-                      <span className={preflight?.gh === false ? 'dep-dot ok' : 'dep-dot missing'} />
+                      <span className={preflight?.gh ? 'dep-dot ok' : 'dep-dot missing'} />
                       <span className="dependency-name">GitHub CLI</span>
                       <span className="muted">{preflight?.gh ? 'Installed' : 'Missing'}</span>
                     </div>
